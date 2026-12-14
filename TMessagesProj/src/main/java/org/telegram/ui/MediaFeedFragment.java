@@ -15,6 +15,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -73,6 +74,16 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     private SharedPreferences settings;
     private boolean autoplay, wifiOnly, dataSaver;
     private long selectedSource;
+    private boolean videosOnly;
+    private TextView sourceControl, videoControl;
+    private float playbackSpeed = 1f;
+    private final Runnable progressTick = new Runnable() {
+        @Override public void run() {
+            if (player == null || playingPage == null || !foreground) return;
+            playingPage.syncProgress();
+            AndroidUtilities.runOnUIThread(this, 500);
+        }
+    };
     private boolean previewOpen;
     private int activeRequest;
     private final ArrayDeque<SourceCursor> sources = new ArrayDeque<>();
@@ -118,7 +129,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle(text(R.string.MediaFeedTitle));
+        actionBar.setTitle(localText(context, R.string.MediaFeedTitle));
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.createMenu().addItem(1, R.drawable.ic_ab_other)
                 .setContentDescription(text(R.string.MediaFeedOptions));
@@ -141,7 +152,28 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         list.setOverScrollMode(View.OVER_SCROLL_NEVER);
         snap.attachToRecyclerView(null);
         snap.attachToRecyclerView(list);
-        root.addView(list, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout body = new LinearLayout(context);
+        body.setOrientation(LinearLayout.VERTICAL);
+        root.addView(body, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout filters = new LinearLayout(context);
+        filters.setBackgroundColor(0xff202024);
+        body.addView(filters, new LinearLayout.LayoutParams(-1, -2));
+        sourceControl = control(context);
+        sourceControl.setSingleLine(true);
+        sourceControl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sourceControl.setOnClickListener(v -> showSources());
+        videoControl = control(context);
+        videoControl.setOnClickListener(v -> {
+            videosOnly = !videosOnly;
+            refreshFilters();
+            resetFeed();
+        });
+        filters.addView(sourceControl, new LinearLayout.LayoutParams(0, -2, 1));
+        filters.addView(videoControl, new LinearLayout.LayoutParams(0, -2, 1));
+        refreshFilters();
+        FrameLayout content = new FrameLayout(context);
+        body.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+        content.addView(list, new FrameLayout.LayoutParams(-1, -1));
         status = new TextView(context);
         status.setTextColor(Color.WHITE);
         status.setBackgroundColor(0xe8202024);
@@ -163,9 +195,9 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         });
         FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(-1, -2,
                 Gravity.TOP);
-        root.addView(status, statusParams);
+        content.addView(status, statusParams);
         loadingView = new ProgressBar(context);
-        root.addView(loadingView, new FrameLayout.LayoutParams(AndroidUtilities.dp(40),
+        content.addView(loadingView, new FrameLayout.LayoutParams(AndroidUtilities.dp(40),
                 AndroidUtilities.dp(40), Gravity.CENTER));
         list.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override public void onScrollStateChanged(@NonNull RecyclerView view, int state) {
@@ -178,8 +210,38 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         return root;
     }
 
-    private static String text(int id) {
-        return LocaleController.getString(id);
+    private String text(int id) {
+        Context context = list == null ? getParentActivity() : list.getContext();
+        return localText(context == null ? ApplicationLoader.applicationContext : context, id);
+    }
+
+    private static String localText(Context context, int id) {
+        String translated = LocaleController.getString(id);
+        return translated == null || translated.startsWith("LOC_ERR")
+                ? context.getString(id) : translated;
+    }
+
+    private TextView control(Context context) {
+        TextView view = new TextView(context);
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(13);
+        view.setGravity(Gravity.CENTER);
+        view.setMinHeight(AndroidUtilities.dp(48));
+        view.setPadding(AndroidUtilities.dp(4), 0, AndroidUtilities.dp(4), 0);
+        android.util.TypedValue value = new android.util.TypedValue();
+        if (context.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, value, true)) {
+            view.setBackgroundResource(value.resourceId);
+        }
+        return view;
+    }
+
+    private void refreshFilters() {
+        TLRPC.Chat source = selectedSource == 0 ? null : getMessagesController().getChat(-selectedSource);
+        sourceControl.setText((source == null ? text(R.string.MediaFeedSources) : source.title) + " ▾");
+        String videos = text(R.string.MediaShowVideos);
+        videoControl.setSelected(videosOnly);
+        videoControl.setText(videos + (videosOnly ? "  ✓" : ""));
+        videoControl.setContentDescription(option(R.string.MediaShowVideos, videosOnly));
     }
 
     private void showOptions() {
@@ -235,6 +297,11 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     private void setSource(long id) {
         if (selectedSource == id) return;
         selectedSource = id;
+        refreshFilters();
+        resetFeed();
+    }
+
+    private void resetFeed() {
         requestSequence++;
         if (activeRequest != 0) getConnectionsManager().cancelRequest(activeRequest, true);
         activeRequest = 0;
@@ -251,6 +318,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         loading = end = failed = discoveryStalled = false;
         emptyPages = batchesSinceDiscovery = 0;
         adapter.notifyDataSetChanged();
+        layout.scrollToPositionWithOffset(0, 0);
         refreshStatus();
         loadPage();
     }
@@ -300,7 +368,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
         req.peer = getMessagesController().getInputPeer(cursor.dialogId);
         req.q = "";
-        req.filter = new TLRPC.TL_inputMessagesFilterPhotoVideo();
+        req.filter = videosOnly ? new TLRPC.TL_inputMessagesFilterVideo() : new TLRPC.TL_inputMessagesFilterPhotoVideo();
         req.limit = dataSaver ? 4 : PER_CHAT_LIMIT;
         req.offset_id = cursor.offsetId;
         int sequence = ++requestSequence;
@@ -375,6 +443,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
                     || (msg.restriction_reason != null && !msg.restriction_reason.isEmpty())) continue;
             MessageObject item = new MessageObject(currentAccount, msg, false, true);
             if ((!item.isPhoto() && !item.isVideo()) || item.isSecretMedia() || item.isSensitive()) continue;
+            if (videosOnly && !item.isVideo()) continue;
             if (seen.add(cursor.dialogId + ":" + msg.id)) batch.add(item);
         }
         // Advance past ineligible media, but do not page behind cleared history.
@@ -577,7 +646,10 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             if (player != active) return;
             active.setLooping(true);
             active.setMute(muted);
+            active.setPlaybackSpeed(playbackSpeed);
             active.play();
+            AndroidUtilities.cancelRunOnUIThread(progressTick);
+            progressTick.run();
         } catch (RuntimeException error) {
             stopVideo();
             page.info.setText(text(R.string.MediaFeedVideoError));
@@ -585,6 +657,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     }
 
     private void stopVideo() {
+        AndroidUtilities.cancelRunOnUIThread(progressTick);
         VideoPlayer old = player;
         MediaPage page = playingPage;
         player = null;
@@ -593,6 +666,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         if (page != null) {
             page.texture.setAlpha(0f);
             page.videoBox.setVisibility(View.GONE);
+            page.syncProgress();
         }
     }
 
@@ -652,7 +726,10 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         final BackupImageView image;
         final AspectRatioFrameLayout videoBox;
         final TextureView texture;
-        final TextView info, audio, playback, open;
+        final TextView info, audio, playback, speed, comments;
+        final LinearLayout actions, videoControls;
+        final SeekBar seek;
+        boolean draggingSeek;
         MessageObject item;
         boolean videoPaused, manualPlayback;
 
@@ -682,14 +759,35 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             LinearLayout controls = new LinearLayout(context);
             controls.setOrientation(LinearLayout.VERTICAL);
             panel.addView(controls, new LinearLayout.LayoutParams(-1, -2));
-            LinearLayout videoControls = new LinearLayout(context);
+            videoControls = new LinearLayout(context);
             controls.addView(videoControls, new LinearLayout.LayoutParams(-1, -2));
-            playback = label(context, 14);
-            audio = label(context, 14);
-            open = label(context, 14);
+            playback = control(context);
+            audio = control(context);
+            speed = control(context);
             videoControls.addView(playback, new LinearLayout.LayoutParams(0, -2, 1));
             videoControls.addView(audio, new LinearLayout.LayoutParams(0, -2, 1));
-            controls.addView(open, new LinearLayout.LayoutParams(-1, -2));
+            videoControls.addView(speed, new LinearLayout.LayoutParams(0, -2, 1));
+            seek = new SeekBar(context);
+            seek.setMax(1000);
+            seek.setContentDescription(text(R.string.MediaFeedVideo));
+            controls.addView(seek, new LinearLayout.LayoutParams(-1, AndroidUtilities.dp(48)));
+            seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                    if (fromUser && !draggingSeek) seekToProgress(progress);
+                }
+                @Override public void onStartTrackingTouch(SeekBar bar) { draggingSeek = true; }
+                @Override public void onStopTrackingTouch(SeekBar bar) {
+                    if (draggingSeek) seekToProgress(bar.getProgress());
+                    draggingSeek = false;
+                }
+            });
+            actions = new LinearLayout(context);
+            controls.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+            addAction(context, R.string.Reactions, R.string.MediaFeedReactInChat, () -> openOriginal(item, false));
+            comments = addAction(context, R.string.Reply, R.string.MediaFeedRepliesInChat, () -> openOriginal(item, true));
+            addAction(context, R.string.ShareFile, R.string.MediaFeedShare, this::shareItem);
+            addAction(context, R.string.Save, R.string.MediaFeedOpenToSave, this::openToSave);
+            info.setOnClickListener(v -> { if (usableItem()) openOriginal(item, false); });
             playback.setOnClickListener(v -> {
                 if (item == null || !item.isVideo()
                         || !allowedSource(getMessagesController().getChat(-item.getDialogId()))) return;
@@ -708,48 +806,71 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
                 if (player != null) player.setMute(muted);
                 refreshControls();
             });
-            open.setText(text(R.string.MediaFeedActions));
-            open.setOnClickListener(v -> showMediaActions());
+            speed.setOnClickListener(v -> chooseSpeed());
         }
 
-        private void showMediaActions() {
+        private TextView addAction(Context context, int label, int description, Runnable action) {
+            TextView button = control(context);
+            button.setText(text(label));
+            button.setContentDescription(text(description));
+            actions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+            button.setOnClickListener(v -> {
+                if (usableItem() && getParentActivity() != null) action.run();
+            });
+            return button;
+        }
+
+        private void chooseSpeed() {
             if (!usableItem() || getParentActivity() == null) return;
-            final MessageObject target = item;
-            new AlertDialog.Builder(getParentActivity()).setTitle(info.getText())
-                    .setItems(new CharSequence[]{
-                            text(R.string.MediaFeedOpen),
-                            text(R.string.MediaFeedReactInChat),
-                            text(target.messageOwner.replies != null && target.messageOwner.replies.comments
-                                    ? R.string.MediaFeedComments : R.string.MediaFeedRepliesInChat),
-                            text(R.string.MediaFeedShare),
-                            text(R.string.MediaFeedOpenToSave)
-                    }, (dialog, which) -> {
-                        if (item != target || !usableItem()) return;
-                        if (which == 3) {
-                            if (currentAccount != UserConfig.selectedAccount) return;
-                            ArrayList<MessageObject> messages = new ArrayList<>();
-                            messages.add(target);
-                            stopVideo();
-                            showDialog(new ShareAlert(getParentActivity(), messages, null,
-                                    ChatObject.isChannel(getMessagesController().getChat(-target.getDialogId())), null, false));
-                        } else if (which == 4) {
-                            // PhotoViewer uses the active account for its own file and download actions.
-                            if (currentAccount != UserConfig.selectedAccount) return;
-                            stopVideo();
-                            PhotoViewer viewer = PhotoViewer.getInstance();
-                            viewer.setParentActivity(MediaFeedFragment.this);
-                            previewOpen = viewer.openPhoto(target, 0L, 0L, 0L,
-                                    new PhotoViewer.EmptyPhotoViewerProvider() {
-                                        @Override public void willHidePhotoViewer() {
-                                            previewOpen = false;
-                                            if (list != null) list.post(MediaFeedFragment.this::activateVisible);
-                                        }
-                                    }, true);
-                            refreshControls();
-                        } else {
-                            openOriginal(target, which == 2);
-                        }
+            float[] rates = {0.5f, 1f, 1.25f, 1.5f, 2f};
+            CharSequence[] labels = new CharSequence[rates.length];
+            for (int i = 0; i < rates.length; i++) labels[i] = rates[i] + "×";
+            new AlertDialog.Builder(getParentActivity()).setTitle(text(R.string.Speed))
+                    .setItems(labels, (dialog, which) -> {
+                        playbackSpeed = rates[which];
+                        if (player != null) player.setPlaybackSpeed(playbackSpeed);
+                        refreshControls();
                     }).show();
+        }
+
+        private void seekToProgress(int progress) {
+            if (playingPage != this || player == null || !usableItem()) return;
+            long duration = player.getDuration();
+            if (duration > 0) player.seekTo(Math.round(duration * (progress / 1000d)));
+        }
+
+        private void syncProgress() {
+            long duration = playingPage == this && player != null ? player.getDuration() : 0;
+            seek.setEnabled(duration > 0);
+            if (!draggingSeek) {
+                long position = duration > 0 ? player.getCurrentPosition() : 0;
+                seek.setProgress(duration > 0 ? (int) Math.max(0, Math.min(1000, Math.round(position * 1000d / duration))) : 0);
+            }
+        }
+
+        private void shareItem() {
+            if (currentAccount != UserConfig.selectedAccount) return;
+            ArrayList<MessageObject> messages = new ArrayList<>();
+            messages.add(item);
+            showDialog(new ShareAlert(getParentActivity(), messages, null,
+                    ChatObject.isChannel(getMessagesController().getChat(-item.getDialogId())), null, false));
+        }
+
+        private void openToSave() {
+            // The viewer owns save/download and its permissions for the active account.
+            if (currentAccount != UserConfig.selectedAccount) return;
+            stopVideo();
+            PhotoViewer viewer = PhotoViewer.getInstance();
+            viewer.setParentActivity(MediaFeedFragment.this);
+            previewOpen = viewer.openPhoto(item, 0L, 0L, 0L,
+                    new PhotoViewer.EmptyPhotoViewerProvider() {
+                        @Override public void willHidePhotoViewer() {
+                            previewOpen = false;
+                            if (list != null) list.post(MediaFeedFragment.this::activateVisible);
+                        }
+                    }, true);
+            if (!previewOpen && list != null) list.post(MediaFeedFragment.this::activateVisible);
+            refreshControls();
         }
 
         private boolean usableItem() {
@@ -803,15 +924,22 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             }
             if (location != null) image.setImage(location, dataSaver ? "320_540" : "720_1200",
                     (android.graphics.drawable.Drawable) null, object);
-            playback.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
-            audio.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
-            open.setVisibility(View.VISIBLE);
+            boolean hasComments = object.messageOwner.replies != null && object.messageOwner.replies.comments;
+            comments.setText(text(hasComments ? R.string.MediaFeedComments : R.string.Reply));
+            comments.setContentDescription(text(hasComments ? R.string.MediaFeedComments : R.string.MediaFeedRepliesInChat));
+            info.setContentDescription(chat.title + ", " + text(R.string.MediaFeedOpen));
+            videoControls.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
+            seek.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
+            actions.setVisibility(View.VISIBLE);
             refreshControls();
         }
 
         void refreshControls() {
             playback.setText(text(playingPage == this && player != null && !videoPaused ? R.string.MediaFeedPause : R.string.MediaFeedPlay));
             audio.setText(text(muted ? R.string.MediaFeedUnmute : R.string.MediaFeedMute));
+            speed.setText(playbackSpeed + "×");
+            speed.setContentDescription(text(R.string.Speed) + ": " + speed.getText());
+            syncProgress();
         }
 
         void clear() {
@@ -821,9 +949,11 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             info.setText("");
             image.clearImage();
             image.setContentDescription(null);
-            playback.setVisibility(View.GONE);
-            audio.setVisibility(View.GONE);
-            open.setVisibility(View.GONE);
+            draggingSeek = false;
+            seek.setVisibility(View.GONE);
+            syncProgress();
+            videoControls.setVisibility(View.GONE);
+            actions.setVisibility(View.GONE);
         }
     }
 }
