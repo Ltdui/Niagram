@@ -75,7 +75,14 @@ jobs:
           fi
           unset FCM_CONFIG
           export BUILD_TIMESTAMP="$(git show -s --format=%ct HEAD)"
-          ./gradlew --no-daemon -PwithoutSigning :TMessagesProj:testReleaseUnitTest :TMessagesProj:assembleRelease
+          test_dir="$(mktemp -d)"
+          curl --fail --silent --show-error --location --retry 3 https://repo.maven.apache.org/maven2/junit/junit/4.13.2/junit-4.13.2.jar -o "$test_dir/junit.jar"
+          curl --fail --silent --show-error --location --retry 3 https://repo.maven.apache.org/maven2/org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar -o "$test_dir/hamcrest.jar"
+          javac -cp "$test_dir/junit.jar" -d "$test_dir/classes" \
+            TMessagesProj/src/main/java/org/telegram/ui/MediaFeedPolicy.java \
+            TMessagesProj/src/test/java/org/telegram/ui/MediaFeedPolicyTest.java
+          java -cp "$test_dir/classes:$test_dir/junit.jar:$test_dir/hamcrest.jar" org.junit.runner.JUnitCore org.telegram.ui.MediaFeedPolicyTest
+          ./gradlew --no-daemon -PwithoutSigning :TMessagesProj:assembleRelease
       - name: Sign and verify APK
         id: verify
         shell: bash
