@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">Gelöschte Nachrichten durchscheinend darstellen</string>
     <string name="ArticleTranslationProvider">Anbieter für Artikelübersetzung</string>
     <string name="EnableSeparateArticleTranslator">Anderen Anbieter für Artikel verwenden</string>
-    <string name="DisableCrashlyticsCollection">Firebase Crashlytics deaktivieren</string>
     <string name="ShowStickersRowToplevel">Sticker in den Haupteinstellungen anzeigen</string>
     <string name="HideShareButtonInChannel">Seitliche „Teilen“-Schaltfläche ausblenden</string>
     <string name="DeleteCloudBackup">Cloud-Daten löschen</string>

@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">Yarı Saydam Silinmiş Mesajlar</string>
     <string name="ArticleTranslationProvider">Makale Çeviri Sağlayıcısı</string>
     <string name="EnableSeparateArticleTranslator">Makaleler İçin Farklı Bir Sağlayıcı Kullan</string>
-    <string name="DisableCrashlyticsCollection">Firebase Crashlytics\'i Devre Dışı Bırak</string>
     <string name="ShowStickersRowToplevel">Çıkartmaları Ana Ayarlarda Göster</string>
     <string name="HideShareButtonInChannel">Yan \"Paylaş\" Butonunu Gizle</string>
     <string name="DeleteCloudBackup">Bulut verilerini temizle</string>

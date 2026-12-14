@@ -1196,12 +1196,6 @@ object NyaConfig {
             ConfigItem.configTypeInt,
             1
         )
-    val disableCrashlyticsCollection =
-        addConfig(
-            "DisableCrashlyticsCollection",
-            ConfigItem.configTypeBool,
-            false
-        )
     val showStickersRowToplevel =
         addConfig(
             "ShowStickersRowToplevel",

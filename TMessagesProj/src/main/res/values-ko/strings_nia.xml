@@ -151,7 +151,6 @@
     <string name="TranslucentDeletedMessages">삭제된 메시지 반투명 표시</string>
     <string name="ArticleTranslationProvider">글 번역 제공자</string>
     <string name="EnableSeparateArticleTranslator">글에 다른 제공자 사용</string>
-    <string name="DisableCrashlyticsCollection">Firebase Crashlytics 비활성화</string>
     <string name="ShowStickersRowToplevel">설정 메인 화면에 스티커 표시</string>
     <string name="HideShareButtonInChannel">측면 \"공유\" 버튼 숨기기</string>
     <string name="DeleteCloudBackup">클라우드 데이터 지우기</string>

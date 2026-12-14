@@ -1,0 +1,137 @@
+name: Niagram ARM64
+on:
+  push:
+    branches: [feature/media-feed-privacy-ci]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Sign with the protected release key
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: niagram-arm64-${{ github.ref }}-${{ inputs.release || false }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.ref == 'refs/heads/feature/media-feed-privacy-ci'
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.release && 'niagram-release' || 'niagram-ci' }}
+    timeout-minutes: 120
+    env:
+      NATIVE_TARGET: arm64-v8a
+      COMMIT_ID: ${{ github.sha }}
+      EXPECTED_APP_ID: top.nkbe.niagram.mediafeed
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: jetbrains
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: ${{ inputs.release || false }}
+      - name: Apply required upstream native patch
+        working-directory: TMessagesProj/jni
+        run: ./patches/tgcalls.sh
+      - uses: android-actions/setup-android@v4.0.1
+        with:
+          cmdline-tools-version: 14742923
+          packages: ''
+      - name: Install Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          (set +o pipefail; yes | sdkmanager --licenses >/dev/null)
+          sdkmanager --install 'platforms;android-37.0' || sdkmanager --install 'platforms;android-37'
+          sdkmanager --install 'platform-tools' 'build-tools;37.0.0' 'ndk;27.2.12479018' 'cmake;3.31.6'
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          sudo apt-get update
+          sudo apt-get install -y ninja-build yasm nasm
+      - name: Build and run unit tests
+        shell: bash
+        env:
+          FCM_CONFIG: ${{ secrets.NIAGRAM_GOOGLE_SERVICES_JSON_B64 }}
+          RELEASE: ${{ inputs.release || false }}
+        run: |
+          set -euo pipefail
+          config=TMessagesProj/google-services.json
+          had_config=false
+          if [ -e "$config" ]; then
+            had_config=true
+            cp "$config" "$RUNNER_TEMP/niagram-original-fcm.json"
+          fi
+          trap 'if $had_config; then mv "$RUNNER_TEMP/niagram-original-fcm.json" "$config"; else rm -f "$config"; fi' EXIT
+          if [ -n "$FCM_CONFIG" ]; then
+            printf '%s' "$FCM_CONFIG" | base64 --decode > "$config"
+            jq -e --arg pkg "$EXPECTED_APP_ID" 'any(.client[]; .client_info.android_client_info.package_name == $pkg)' "$config" > /dev/null
+          elif [ "$RELEASE" = true ]; then
+            echo 'Release requires an FCM configuration for the separate application ID.' >&2
+            exit 1
+          fi
+          unset FCM_CONFIG
+          export BUILD_TIMESTAMP="$(git show -s --format=%ct HEAD)"
+          ./gradlew --no-daemon -PwithoutSigning :TMessagesProj:testReleaseUnitTest :TMessagesProj:assembleRelease
+      - name: Sign and verify APK
+        id: verify
+        shell: bash
+        env:
+          RELEASE: ${{ inputs.release || false }}
+          SIGN_KEY: ${{ secrets.NIAGRAM_KEYSTORE_B64 }}
+          SIGN_ALIAS: ${{ secrets.NIAGRAM_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.NIAGRAM_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.NIAGRAM_KEY_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.NIAGRAM_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/37.0.0"
+          key="$RUNNER_TEMP/niagram-signing.p12"
+          trap 'rm -f "$key" "$RUNNER_TEMP/niagram-aligned.apk"' EXIT
+          if [ "$RELEASE" = true ]; then
+            for value_name in SIGN_KEY SIGN_ALIAS STORE_PASS KEY_PASS EXPECTED_CERT; do
+              if [ -z "${!value_name}" ]; then
+                echo "Release signing setting missing: $value_name" >&2
+                exit 1
+              fi
+            done
+            printf '%s' "$SIGN_KEY" | base64 --decode > "$key"
+            flavor=release
+          else
+            SIGN_ALIAS=niagram-ci
+            export STORE_PASS="$(openssl rand -hex 24)" KEY_PASS
+            KEY_PASS="$STORE_PASS"
+            keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass:env STORE_PASS -keypass:env KEY_PASS -alias "$SIGN_ALIAS" -keyalg RSA -keysize 2048 -validity 365 -dname 'CN=Niagram CI test build'
+            flavor=tester
+          fi
+          unset SIGN_KEY
+          mapfile -d '' apks < <(find TMessagesProj/build/outputs/apk/release -type f -name '*arm64-v8a*.apk' -print0)
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "Expected exactly one ARM64 release APK; got ${#apks[@]}" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          name="Niagram-arm64-$flavor-${GITHUB_SHA:0:12}.apk"
+          "$sdk/zipalign" -P 16 -f 4 "${apks[0]}" "$RUNNER_TEMP/niagram-aligned.apk"
+          "$sdk/apksigner" sign --ks "$key" --ks-key-alias "$SIGN_ALIAS" --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --v2-signing-enabled true --v3-signing-enabled true --out "dist/$name" "$RUNNER_TEMP/niagram-aligned.apk"
+          "$sdk/zipalign" -c -P 16 4 "dist/$name"
+          "$sdk/apksigner" verify --verbose --print-certs "dist/$name" | tee dist/signature.txt
+          grep -Fqx 'Verified using v2 scheme (APK Signature Scheme v2): true' dist/signature.txt
+          "$sdk/aapt" dump badging "dist/$name" > dist/badging.txt
+          grep -Fq "package: name='$EXPECTED_APP_ID'" dist/badging.txt
+          grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" dist/badging.txt
+          if [ "$RELEASE" = true ]; then
+            cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' dist/signature.txt)"
+            [ "${cert,,}" = "${EXPECTED_CERT,,}" ]
+          fi
+          (cd dist && sha256sum "$name" > SHA256SUMS)
+          echo "name=niagram-arm64-$flavor-${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.verify.outputs.name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14

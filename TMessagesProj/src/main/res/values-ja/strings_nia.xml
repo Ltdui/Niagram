@@ -159,7 +159,6 @@
     <string name="TranslucentDeletedMessages">削除済みメッセージの透過</string>
     <string name="ArticleTranslationProvider">アーティクル翻訳プロバイダ</string>
     <string name="EnableSeparateArticleTranslator">アーティクル翻訳で別のプロバイダを使用</string>
-    <string name="DisableCrashlyticsCollection">Firebase Crashlytics を無効化</string>
     <string name="ShowStickersRowToplevel">ステッカーをメイン設定に表示</string>
     <string name="HideShareButtonInChannel">共有ボタンを非表示</string>
     <string name="DeleteCloudBackup">クラウドデータを消去</string>

@@ -26,18 +26,16 @@ public class GooglePushListenerServiceProvider implements PushListenerController
 
     @Override
     public void onRequestPushToken() {
+        if (!hasServices()) {
+            return;
+        }
         String currentPushString = SharedConfig.pushString;
-        if (!TextUtils.isEmpty(currentPushString)) {
-            if (BuildVars.DEBUG_PRIVATE_VERSION) {
-                FileLog.d("FCM regId = " + currentPushString);
-            }
-        } else {
+        if (TextUtils.isEmpty(currentPushString)) {
             FileLog.d("FCM Registration not found.");
         }
         Utilities.globalQueue.postRunnable(() -> {
             try {
                 SharedConfig.pushStringGetTimeStart = SystemClock.elapsedRealtime();
-                FirebaseApp.initializeApp(ApplicationLoader.applicationContext);
                 FirebaseMessaging.getInstance().getToken()
                         .addOnCompleteListener(task -> {
                             SharedConfig.pushStringGetTimeEnd = SystemClock.elapsedRealtime();
@@ -63,7 +61,8 @@ public class GooglePushListenerServiceProvider implements PushListenerController
         if (hasServices == null) {
             try {
                 int resultCode = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(ApplicationLoader.applicationContext);
-                hasServices = resultCode == ConnectionResult.SUCCESS;
+                hasServices = resultCode == ConnectionResult.SUCCESS
+                        && FirebaseApp.initializeApp(ApplicationLoader.applicationContext) != null;
             } catch (Exception e) {
                 FileLog.e(e);
                 hasServices = false;

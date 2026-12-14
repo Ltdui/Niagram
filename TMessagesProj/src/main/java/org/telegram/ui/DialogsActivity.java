@@ -3228,6 +3228,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         menu.setTranslationX(-dp(5));
         searchItem = menu.addItem(0, R.drawable.outline_header_search).setIsSearchField(true, false);
         searchItem.setOnClickListener(v -> openDialogsSearch());
+        if (!onlySelect && folderId == 0) {
+            ActionBarMenuItem mediaFeedItem = menu.addItem(61234, R.drawable.deproko_baseline_msg_video_24);
+            mediaFeedItem.setContentDescription(LocaleController.getString(R.string.MediaFeedTitle));
+            mediaFeedItem.setOnClickListener(v -> presentFragment(new MediaFeedFragment(currentAccount)));
+        }
         /*
         searchItem.setOnClickListener(v -> {
             AnimatorSet animatorSet = new AnimatorSet();

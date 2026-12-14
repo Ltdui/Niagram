@@ -78,7 +78,7 @@ TELEGRAM_APP_HASH=<your_telegram_app_hash>
 
 ## 🔒 Privacy & Diagnostics
 
-Official builds may collect anonymous diagnostic and usage statistics (via Firebase Crashlytics & Analytics) to help identify stability issues and optimize application performance. You can disable diagnostic reporting at any time in app settings.
+This fork does not include Firebase Analytics or Crashlytics. Firebase Cloud Messaging is optional: place a Firebase configuration for the fork application ID at `TMessagesProj/google-services.json`; do not commit it. If FCM is not configured, use the existing in-app notification mode (or UnifiedPush where available).
 
 ---
 

@@ -232,7 +232,6 @@
     <string name="TranslucentDeletedMessages">已刪除訊息半透明顯示</string>
     <string name="ArticleTranslationProvider">文章翻譯來源</string>
     <string name="EnableSeparateArticleTranslator">為文章單獨設定翻譯來源</string>
-    <string name="DisableCrashlyticsCollection">停用 Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">在主設定中顯示貼圖</string>
     <string name="HideShareButtonInChannel">隱藏側邊「分享」按鈕</string>
     <string name="DeleteCloudBackup">清除雲端資料</string>

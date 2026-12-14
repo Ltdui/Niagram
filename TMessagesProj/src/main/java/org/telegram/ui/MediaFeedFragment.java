@@ -1,0 +1,829 @@
+/* Niagram joined-chat media feed. Distributed under the repository's GPL terms. */
+package org.telegram.ui;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.Gravity;
+import android.view.TextureView;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.PagerSnapHelper;
+import androidx.recyclerview.widget.RecyclerView;
+
+import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.ChatObject;
+import org.telegram.messenger.DialogObject;
+import org.telegram.messenger.FileLoader;
+import org.telegram.messenger.FileStreamLoadOperation;
+import org.telegram.messenger.ImageLocation;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.R;
+import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLRPC;
+import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.BaseFragment;
+import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.Components.ShareAlert;
+import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.VideoPlayer;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+
+import top.nkbe.niagram.helpers.ChatLockManager;
+
+public final class MediaFeedFragment extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
+    private static final int PER_CHAT_LIMIT = 8;
+    private static final int CHAT_QUERIES_PER_BATCH = 4;
+    private static final int DISCOVERY_TIMEOUT_MS = 12_000;
+    private static final int SEARCH_TIMEOUT_MS = 20_000;
+    private static final int MAX_CONSECUTIVE_EMPTY_PAGES = 3;
+    private final ArrayList<MessageObject> media = new ArrayList<>();
+    private final HashSet<String> seen = new HashSet<>();
+    private final HashSet<String> deleted = new HashSet<>();
+    private final PagerSnapHelper snap = new PagerSnapHelper();
+    private RecyclerView list;
+    private LinearLayoutManager layout;
+    private FeedAdapter adapter;
+    private TextView status;
+    private ProgressBar loadingView;
+    private VideoPlayer player;
+    private MediaPage playingPage;
+    private boolean loading, end, failed, foreground, destroyed;
+    private boolean muted = true;
+    private SharedPreferences settings;
+    private boolean autoplay, wifiOnly, dataSaver;
+    private long selectedSource;
+    private boolean previewOpen;
+    private int activeRequest;
+    private final ArrayDeque<SourceCursor> sources = new ArrayDeque<>();
+    private final ArrayDeque<SourceCursor> retrySources = new ArrayDeque<>();
+    private final HashSet<Long> knownSources = new HashSet<>();
+    private final ArrayList<MessageObject> batch = new ArrayList<>();
+    private int emptyPages;
+    private int requestSequence;
+    private Runnable searchTimeout;
+    private int discoveryFolder = -1;
+    private int nextDiscoveryFolder;
+    private int batchesSinceDiscovery;
+    private long retryAfterMs;
+    private boolean discoveryStalled;
+    private final Runnable cooldownRefresh = this::refreshStatus;
+    private final Runnable discoveryTimeout = () -> {
+        if (discoveryFolder == -1 || destroyed) return;
+        discoveryFolder = -1;
+        discoveryStalled = true;
+        queryNext(CHAT_QUERIES_PER_BATCH, false);
+    };
+
+    private static final class SourceCursor {
+        final long dialogId;
+        int offsetId;
+        SourceCursor(long dialogId) { this.dialogId = dialogId; }
+    }
+
+    public MediaFeedFragment(int account) {
+        setCurrentAccount(account);
+    }
+
+    @Override public boolean onFragmentCreate() {
+        if (!super.onFragmentCreate()) return false;
+        getNotificationCenter().addObserver(this, NotificationCenter.dialogsNeedReload);
+        getNotificationCenter().addObserver(this, NotificationCenter.messagesDeleted);
+        getNotificationCenter().addObserver(this, NotificationCenter.didUpdateConnectionState);
+        settings = getMessagesController().getMainSettings();
+        autoplay = settings.getBoolean("media_feed_autoplay", true);
+        wifiOnly = settings.getBoolean("media_feed_wifi_only", true);
+        dataSaver = settings.getBoolean("media_feed_data_saver", false);
+        return true;
+    }
+
+    @Override public View createView(Context context) {
+        actionBar.setTitle(text(R.string.MediaFeedTitle));
+        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+        actionBar.createMenu().addItem(1, R.drawable.ic_ab_other)
+                .setContentDescription(text(R.string.MediaFeedOptions));
+        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override public void onItemClick(int id) {
+                if (id == -1) finishFragment();
+                if (id == 1) showOptions();
+            }
+        });
+        FrameLayout root = new FrameLayout(context);
+        root.setBackgroundColor(Color.BLACK);
+        list = new RecyclerView(context);
+        layout = new LinearLayoutManager(context);
+        adapter = new FeedAdapter();
+        list.setLayoutManager(layout);
+        list.setAdapter(adapter);
+        list.setItemAnimator(null);
+        list.setItemViewCacheSize(1);
+        layout.setItemPrefetchEnabled(!dataSaver);
+        list.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        snap.attachToRecyclerView(null);
+        snap.attachToRecyclerView(list);
+        root.addView(list, new FrameLayout.LayoutParams(-1, -1));
+        status = new TextView(context);
+        status.setTextColor(Color.WHITE);
+        status.setBackgroundColor(0xe8202024);
+        status.setTextSize(14);
+        status.setGravity(Gravity.CENTER);
+        status.setMinHeight(AndroidUtilities.dp(48));
+        status.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(8),
+                AndroidUtilities.dp(12), AndroidUtilities.dp(8));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setOnClickListener(v -> {
+            if (!loading && !end && SystemClock.elapsedRealtime() >= retryAfterMs) {
+                failed = false;
+                emptyPages = 0;
+                discoveryStalled = false;
+                sources.addAll(retrySources);
+                retrySources.clear();
+                loadPage();
+            }
+        });
+        FrameLayout.LayoutParams statusParams = new FrameLayout.LayoutParams(-1, -2,
+                Gravity.TOP);
+        root.addView(status, statusParams);
+        loadingView = new ProgressBar(context);
+        root.addView(loadingView, new FrameLayout.LayoutParams(AndroidUtilities.dp(40),
+                AndroidUtilities.dp(40), Gravity.CENTER));
+        list.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override public void onScrollStateChanged(@NonNull RecyclerView view, int state) {
+                if (state == RecyclerView.SCROLL_STATE_IDLE) activateVisible();
+                else if (player != null) player.pause();
+            }
+        });
+        fragmentView = root;
+        refreshStatus();
+        return root;
+    }
+
+    private static String text(int id) {
+        return LocaleController.getString(id);
+    }
+
+    private void showOptions() {
+        if (getParentActivity() == null) return;
+        new AlertDialog.Builder(getParentActivity())
+                .setTitle(text(R.string.MediaFeedOptions))
+                .setItems(new CharSequence[]{
+                        text(R.string.MediaFeedSources),
+                        option(R.string.MediaFeedAutoplay, autoplay),
+                        option(R.string.MediaFeedWifiOnly, wifiOnly),
+                        option(R.string.MediaFeedDataSaver, dataSaver)
+                }, (dialog, which) -> {
+                    if (which == 0) {
+                        showSources();
+                        return;
+                    }
+                    if (which == 1) autoplay = !autoplay;
+                    if (which == 2) wifiOnly = !wifiOnly;
+                    if (which == 3) dataSaver = !dataSaver;
+                    settings.edit().putBoolean("media_feed_autoplay", autoplay)
+                            .putBoolean("media_feed_wifi_only", wifiOnly)
+                            .putBoolean("media_feed_data_saver", dataSaver).apply();
+                    layout.setItemPrefetchEnabled(!dataSaver);
+                    stopVideo();
+                    if (which == 3) adapter.notifyDataSetChanged();
+                    list.post(this::activateVisible);
+                }).show();
+    }
+
+    private String option(int label, boolean on) {
+        return text(label) + ": " + text(on ? R.string.MediaFeedOn : R.string.MediaFeedOff);
+    }
+
+    private void showSources() {
+        if (getParentActivity() == null) return;
+        ArrayList<CharSequence> titles = new ArrayList<>();
+        ArrayList<Long> ids = new ArrayList<>();
+        titles.add(text(R.string.MediaFeedAllSources));
+        ids.add(0L);
+        HashSet<Long> added = new HashSet<>();
+        for (TLRPC.Dialog item : getMessagesController().getAllDialogs()) {
+            if (!DialogObject.isChatDialog(item.id) || !added.add(item.id)) continue;
+            TLRPC.Chat chat = getMessagesController().getChat(-item.id);
+            if (!allowedSource(chat)) continue;
+            titles.add(chat.title);
+            ids.add(item.id);
+        }
+        new AlertDialog.Builder(getParentActivity()).setTitle(text(R.string.MediaFeedSources))
+                .setItems(titles.toArray(new CharSequence[0]), (dialog, which) -> setSource(ids.get(which)))
+                .show();
+    }
+
+    private void setSource(long id) {
+        if (selectedSource == id) return;
+        selectedSource = id;
+        requestSequence++;
+        if (activeRequest != 0) getConnectionsManager().cancelRequest(activeRequest, true);
+        activeRequest = 0;
+        clearSearchTimeout();
+        AndroidUtilities.cancelRunOnUIThread(discoveryTimeout);
+        discoveryFolder = -1;
+        stopVideo();
+        batch.clear();
+        media.clear();
+        seen.clear();
+        sources.clear();
+        retrySources.clear();
+        knownSources.clear();
+        loading = end = failed = discoveryStalled = false;
+        emptyPages = batchesSinceDiscovery = 0;
+        adapter.notifyDataSetChanged();
+        refreshStatus();
+        loadPage();
+    }
+
+    private boolean canAutoplay() {
+        return MediaFeedPolicy.canAutoplay(autoplay, dataSaver, wifiOnly, ApplicationLoader.isConnectedToWiFi());
+    }
+
+    private void collectJoinedSources() {
+        for (TLRPC.Dialog dialog : getMessagesController().getAllDialogs()) {
+            if (!DialogObject.isChatDialog(dialog.id) || !MediaFeedPolicy.matchesSource(selectedSource, dialog.id)) continue;
+            TLRPC.Chat chat = getMessagesController().getChat(-dialog.id);
+            if (allowedSource(chat) && knownSources.add(dialog.id)) {
+                sources.addLast(new SourceCursor(dialog.id));
+            }
+        }
+    }
+
+    private void loadPage() {
+        if (loading || end || destroyed || !foreground) return;
+        if (SystemClock.elapsedRealtime() < retryAfterMs) return;
+        collectJoinedSources();
+        loading = true;
+        refreshStatus();
+        // Continue discovering newer sources even while a long chat history has more pages.
+        if (++batchesSinceDiscovery >= 3 && !discoveryStalled && discoverDialogs()) return;
+        queryNext(CHAT_QUERIES_PER_BATCH, true);
+    }
+
+    private void queryNext(int remaining, boolean canDiscover) {
+        if (destroyed) return;
+        if (!foreground || remaining == 0) {
+            finishBatch();
+            return;
+        }
+        SourceCursor source = sources.pollFirst();
+        while (source != null && !allowedSource(getMessagesController().getChat(-source.dialogId))) {
+            knownSources.remove(source.dialogId);
+            source = sources.pollFirst();
+        }
+        if (source == null) {
+            if (canDiscover && !discoveryStalled && retrySources.isEmpty() && discoverDialogs()) return;
+            finishBatch();
+            return;
+        }
+        final SourceCursor cursor = source;
+        TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
+        req.peer = getMessagesController().getInputPeer(cursor.dialogId);
+        req.q = "";
+        req.filter = new TLRPC.TL_inputMessagesFilterPhotoVideo();
+        req.limit = dataSaver ? 4 : PER_CHAT_LIMIT;
+        req.offset_id = cursor.offsetId;
+        int sequence = ++requestSequence;
+        int token = getConnectionsManager().sendRequestTyped(req, null, (result, error) ->
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (destroyed || sequence != requestSequence) return;
+                    activeRequest = 0;
+                    clearSearchTimeout();
+                    if (error != null || result == null) {
+                        String reason = error == null || error.text == null ? "" : error.text;
+                        if (reason.startsWith("FLOOD_WAIT") || (error != null && error.code == 420)) {
+                            int seconds = 30;
+                            if (reason.startsWith("FLOOD_WAIT_")) {
+                                try {
+                                    seconds = Math.max(1, Integer.parseInt(reason.substring("FLOOD_WAIT_".length())));
+                                } catch (NumberFormatException ignored) {}
+                            }
+                            retryAfterMs = SystemClock.elapsedRealtime() + seconds * 1000L;
+                            retrySources.addLast(cursor);
+                            AndroidUtilities.runOnUIThread(cooldownRefresh, seconds * 1000L);
+                            finishBatch();
+                            return;
+                        }
+                        if (!reason.equals("CHANNEL_PRIVATE") && !reason.equals("CHANNEL_INVALID")
+                                && !reason.equals("CHAT_ID_INVALID") && !reason.equals("CHAT_ADMIN_REQUIRED")
+                                && !reason.equals("PEER_ID_INVALID") && !reason.equals("USER_BANNED_IN_CHANNEL")) {
+                            retrySources.addLast(cursor);
+                        }
+                    } else {
+                        getMessagesController().putUsers(result.users, false);
+                        getMessagesController().putChats(result.chats, false);
+                        consumePage(cursor, result);
+                    }
+                    queryNext(remaining - 1, false);
+                }, 1), ConnectionsManager.RequestFlagFailOnServerErrors);
+        activeRequest = token;
+        getConnectionsManager().bindRequestToGuid(token, classGuid);
+        searchTimeout = () -> {
+            if (destroyed || sequence != requestSequence) return;
+            requestSequence++;
+            searchTimeout = null;
+            getConnectionsManager().cancelRequest(token, true);
+            activeRequest = 0;
+            retrySources.addLast(cursor);
+            finishBatch();
+        };
+        AndroidUtilities.runOnUIThread(searchTimeout, SEARCH_TIMEOUT_MS);
+    }
+
+    private void clearSearchTimeout() {
+        if (searchTimeout != null) {
+            AndroidUtilities.cancelRunOnUIThread(searchTimeout);
+            searchTimeout = null;
+        }
+    }
+
+    private void consumePage(SourceCursor cursor, TLRPC.messages_Messages result) {
+        TLRPC.Chat source = getMessagesController().getChat(-cursor.dialogId);
+        if (!allowedSource(source)) return;
+
+        int nextOffset = cursor.offsetId;
+        for (TLRPC.Message msg : result.messages) {
+            if (msg.id <= 0 || MessageObject.getDialogId(msg) != cursor.dialogId) continue;
+            if (nextOffset == 0 || msg.id < nextOffset) nextOffset = msg.id;
+        }
+        getMessagesController().removeDeletedMessagesFromArray(cursor.dialogId, result.messages);
+        for (TLRPC.Message msg : result.messages) {
+            if (msg.id <= 0 || MessageObject.getDialogId(msg) != cursor.dialogId
+                    || deleted.contains(deletedKey(cursor.dialogId, msg.id))
+                    || msg.media == null || msg.noforwards || msg.ttl != 0
+                    || msg.ttl_period != 0 || msg.media.ttl_seconds != 0 || msg.media.spoiler
+                    || (msg.restriction_reason != null && !msg.restriction_reason.isEmpty())) continue;
+            MessageObject item = new MessageObject(currentAccount, msg, false, true);
+            if ((!item.isPhoto() && !item.isVideo()) || item.isSecretMedia() || item.isSensitive()) continue;
+            if (seen.add(cursor.dialogId + ":" + msg.id)) batch.add(item);
+        }
+        // Advance past ineligible media, but do not page behind cleared history.
+        if (!result.messages.isEmpty() && nextOffset != cursor.offsetId) {
+            cursor.offsetId = nextOffset;
+            sources.addLast(cursor);
+        }
+    }
+
+    private boolean discoverDialogs() {
+        if (selectedSource != 0) return false;
+        MessagesController controller = getMessagesController();
+        for (int i = 0; i <= 1; i++) {
+            int folder = (nextDiscoveryFolder + i) % 2;
+            if (controller.isDialogsEndReached(folder) && controller.isServerDialogsEndReached(folder)) continue;
+            discoveryFolder = folder;
+            nextDiscoveryFolder = 1 - folder;
+            batchesSinceDiscovery = 0;
+            AndroidUtilities.runOnUIThread(discoveryTimeout, DISCOVERY_TIMEOUT_MS);
+            if (!controller.isLoadingDialogs(folder)) {
+                controller.loadDialogs(folder, -1, 100, !controller.isDialogsEndReached(folder));
+            }
+            return true;
+        }
+        return false;
+    }
+
+    @Override public void didReceivedNotification(int id, int account, Object... args) {
+        if (account != currentAccount || destroyed) return;
+        if (id == NotificationCenter.didUpdateConnectionState) {
+            if (player != null && playingPage != null && !playingPage.manualPlayback && !canAutoplay()) {
+                MediaPage page = playingPage;
+                stopVideo();
+                page.refreshControls();
+            }
+            if (list != null) list.post(this::activateVisible);
+            return;
+        }
+        if (id == NotificationCenter.messagesDeleted) {
+            if (args.length >= 3 && args[0] instanceof List<?> ids && args[1] instanceof Long channel
+                    && Boolean.FALSE.equals(args[2])) {
+                for (Object value : ids) {
+                    if (value instanceof Integer messageId) deleted.add(channel + ":" + messageId);
+                }
+                batch.removeIf(this::wasDeleted);
+                if (media.removeIf(this::wasDeleted)) {
+                    stopVideo();
+                    if (adapter != null) adapter.notifyDataSetChanged();
+                    refreshStatus();
+                    if (list != null) list.post(this::activateVisible);
+                    if (media.isEmpty() && !failed && !discoveryStalled) loadPage();
+                }
+            }
+            return;
+        }
+        if (id != NotificationCenter.dialogsNeedReload) return;
+        clearRevokedPages();
+        if (discoveryFolder != -1 && !getMessagesController().isLoadingDialogs(discoveryFolder)) {
+            AndroidUtilities.cancelRunOnUIThread(discoveryTimeout);
+            discoveryFolder = -1;
+            collectJoinedSources();
+            queryNext(CHAT_QUERIES_PER_BATCH, false);
+        }
+    }
+
+    private String deletedKey(long dialogId, int messageId) {
+        TLRPC.Chat source = getMessagesController().getChat(-dialogId);
+        long channelId = ChatObject.isChannel(source) ? -dialogId : 0;
+        return channelId + ":" + messageId;
+    }
+
+    private boolean wasDeleted(MessageObject item) {
+        return deleted.contains(deletedKey(item.getDialogId(), item.getId()));
+    }
+
+    private void finishBatch() {
+        loading = false;
+        batch.removeIf(item -> !allowedSource(getMessagesController().getChat(-item.getDialogId())));
+        batch.sort((a, b) -> Integer.compare(b.messageOwner.date, a.messageOwner.date));
+        int start = media.size();
+        int added = batch.size();
+        media.addAll(batch);
+        batch.clear();
+        if (added > 0) {
+            emptyPages = 0;
+            if (adapter != null) adapter.notifyItemRangeInserted(start, added);
+        } else {
+            emptyPages++;
+        }
+        failed = !retrySources.isEmpty() && (added == 0 || sources.isEmpty());
+        end = sources.isEmpty() && retrySources.isEmpty() && !discoveryStalled
+                && (selectedSource != 0 || getMessagesController().isServerDialogsEndReached(0)
+                && getMessagesController().isServerDialogsEndReached(1));
+        refreshStatus();
+        if (list == null) return;
+        if (added == 0 && !end && !failed && (!discoveryStalled || !sources.isEmpty()) && emptyPages < MAX_CONSECUTIVE_EMPTY_PAGES) {
+            AndroidUtilities.runOnUIThread(this::loadPage, 250);
+        } else if (added > 0 && start == 0) {
+            list.post(this::activateVisible);
+        }
+    }
+
+    private boolean allowedSource(TLRPC.Chat chat) {
+        return ChatObject.isInChat(chat) && chat.migrated_to == null
+                && (!ChatObject.isChannel(chat) || chat.access_hash != 0)
+                && !ChatLockManager.isChatLocked(currentAccount, -chat.id)
+                && !chat.noforwards
+                && (chat.restriction_reason == null || chat.restriction_reason.isEmpty());
+    }
+
+    private void refreshStatus() {
+        if (status == null) return;
+        loadingView.setVisibility(loading && media.isEmpty() ? View.VISIBLE : View.GONE);
+        boolean coolingDown = SystemClock.elapsedRealtime() < retryAfterMs;
+        int message = coolingDown ? R.string.MediaFeedRateLimited
+                : failed ? R.string.MediaFeedRetry
+                : end && media.isEmpty() ? R.string.MediaFeedEmpty
+                : !loading && !end && (discoveryStalled || emptyPages >= MAX_CONSECUTIVE_EMPTY_PAGES)
+                    ? R.string.MediaFeedMore : 0;
+        status.setVisibility(message != 0 ? View.VISIBLE : View.GONE);
+        status.setClickable(!loading && !end && !coolingDown);
+        if (message != 0) status.setText(text(message));
+    }
+
+    private void activateVisible() {
+        if (!foreground || list == null || destroyed || previewOpen || list.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
+        View view = snap.findSnapView(layout);
+        if (!(view instanceof MediaPage)) return;
+        MediaPage page = (MediaPage) view;
+        TLRPC.Chat source = page.item == null ? null : getMessagesController().getChat(-page.item.getDialogId());
+        if (!allowedSource(source)) {
+            stopVideo();
+            page.clear();
+        } else if (playingPage == page && player != null) {
+            if (!page.videoPaused && (page.manualPlayback || canAutoplay())) player.play();
+            else stopVideo();
+        } else {
+            stopVideo();
+            if (page.item.isVideo() && !page.videoPaused && (page.manualPlayback || canAutoplay())) startVideo(page);
+        }
+        if (page.item != null) page.refreshControls();
+        int index = layout.getPosition(page);
+        if (index != RecyclerView.NO_POSITION && index >= media.size() - 4 && !failed && (!discoveryStalled || !sources.isEmpty()) && emptyPages < MAX_CONSECUTIVE_EMPTY_PAGES) {
+            loadPage();
+        }
+    }
+
+    private void clearRevokedPages() {
+        if (list == null) return;
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View child = list.getChildAt(i);
+            if (child instanceof MediaPage) {
+                MediaPage page = (MediaPage) child;
+                if (page.item != null && !allowedSource(getMessagesController().getChat(-page.item.getDialogId()))) {
+                    if (playingPage == page) stopVideo();
+                    page.clear();
+                }
+            }
+        }
+    }
+
+    private void startVideo(MediaPage page) {
+        TLRPC.Document document = page.item.getDocument();
+        if (document == null) return;
+        Uri uri = FileStreamLoadOperation.prepareUri(currentAccount, document, page.item);
+        if (uri == null) {
+            page.info.setText(text(R.string.MediaFeedVideoError));
+            return;
+        }
+        VideoPlayer active = new VideoPlayer();
+        player = active;
+        playingPage = page;
+        page.videoBox.setVisibility(View.VISIBLE);
+        page.texture.setAlpha(0f);
+        active.setDelegate(new VideoPlayer.VideoPlayerDelegate() {
+            @Override public void onStateChanged(boolean play, int state) {}
+            @Override public void onError(VideoPlayer p, Exception error) {
+                if (player == p) {
+                    stopVideo();
+                    page.info.setText(text(R.string.MediaFeedVideoError));
+                }
+            }
+            @Override public void onVideoSizeChanged(int w, int h, int rotation, float ratio) {
+                if (player == active && w > 0 && h > 0) {
+                    if (rotation == 90 || rotation == 270) {
+                        int oldWidth = w;
+                        w = h;
+                        h = oldWidth;
+                    }
+                    page.videoBox.setAspectRatio(w * ratio / h, rotation);
+                }
+            }
+            @Override public void onRenderedFirstFrame() {
+                if (player == active) page.texture.setAlpha(1f);
+            }
+        });
+        try {
+            active.setTextureView(page.texture);
+            active.preparePlayer(uri, "other");
+            if (player != active) return;
+            active.setLooping(true);
+            active.setMute(muted);
+            active.play();
+        } catch (RuntimeException error) {
+            stopVideo();
+            page.info.setText(text(R.string.MediaFeedVideoError));
+        }
+    }
+
+    private void stopVideo() {
+        VideoPlayer old = player;
+        MediaPage page = playingPage;
+        player = null;
+        playingPage = null;
+        if (old != null) old.releasePlayer(false);
+        if (page != null) {
+            page.texture.setAlpha(0f);
+            page.videoBox.setVisibility(View.GONE);
+        }
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        foreground = true;
+        if (list != null) {
+            clearRevokedPages();
+            list.post(this::activateVisible);
+            if (media.isEmpty() && !failed && (!discoveryStalled || !sources.isEmpty()) && emptyPages < MAX_CONSECUTIVE_EMPTY_PAGES)
+                loadPage();
+        }
+    }
+
+    @Override public void onPause() {
+        foreground = false;
+        stopVideo();
+        super.onPause();
+    }
+
+    @Override public void onFragmentDestroy() {
+        destroyed = true;
+        stopVideo();
+        snap.attachToRecyclerView(null);
+        AndroidUtilities.cancelRunOnUIThread(discoveryTimeout);
+        AndroidUtilities.cancelRunOnUIThread(cooldownRefresh);
+        clearSearchTimeout();
+        getNotificationCenter().removeObserver(this, NotificationCenter.dialogsNeedReload);
+        getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
+        getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
+        super.onFragmentDestroy();
+    }
+
+    private final class FeedAdapter extends RecyclerView.Adapter<FeedHolder> {
+        @NonNull @Override public FeedHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
+            return new FeedHolder(new MediaPage(parent.getContext()));
+        }
+        @Override public void onBindViewHolder(@NonNull FeedHolder holder, int position) {
+            holder.page.bind(media.get(position));
+        }
+        @Override public void onViewRecycled(@NonNull FeedHolder holder) {
+            if (playingPage == holder.page) stopVideo();
+            holder.page.clear();
+        }
+        @Override public int getItemCount() { return media.size(); }
+    }
+
+    private static final class FeedHolder extends RecyclerView.ViewHolder {
+        final MediaPage page;
+        FeedHolder(MediaPage page) {
+            super(page);
+            this.page = page;
+        }
+    }
+
+    private final class MediaPage extends FrameLayout {
+        final BackupImageView image;
+        final AspectRatioFrameLayout videoBox;
+        final TextureView texture;
+        final TextView info, audio, playback, open;
+        MessageObject item;
+        boolean videoPaused, manualPlayback;
+
+        MediaPage(Context context) {
+            super(context);
+            setLayoutParams(new RecyclerView.LayoutParams(-1, -1));
+            image = new BackupImageView(context);
+            image.setAspectFit(true);
+            image.getImageReceiver().setCurrentAccount(currentAccount);
+            addView(image, new LayoutParams(-1, -1));
+            videoBox = new AspectRatioFrameLayout(context);
+            texture = new TextureView(context);
+            videoBox.addView(texture, new LayoutParams(-1, -1, Gravity.CENTER));
+            videoBox.setDrawingReady(true);
+            addView(videoBox, new LayoutParams(-1, -1, Gravity.CENTER));
+            videoBox.setVisibility(View.GONE);
+            LinearLayout panel = new LinearLayout(context);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(6),
+                    AndroidUtilities.dp(16), AndroidUtilities.dp(14));
+            panel.setBackgroundColor(0xbc101014);
+            addView(panel, new LayoutParams(-1, -2, Gravity.BOTTOM));
+            info = label(context, 16);
+            info.setTypeface(Typeface.DEFAULT_BOLD);
+            info.setMaxLines(2);
+            panel.addView(info, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout controls = new LinearLayout(context);
+            controls.setOrientation(LinearLayout.VERTICAL);
+            panel.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout videoControls = new LinearLayout(context);
+            controls.addView(videoControls, new LinearLayout.LayoutParams(-1, -2));
+            playback = label(context, 14);
+            audio = label(context, 14);
+            open = label(context, 14);
+            videoControls.addView(playback, new LinearLayout.LayoutParams(0, -2, 1));
+            videoControls.addView(audio, new LinearLayout.LayoutParams(0, -2, 1));
+            controls.addView(open, new LinearLayout.LayoutParams(-1, -2));
+            playback.setOnClickListener(v -> {
+                if (item == null || !item.isVideo()
+                        || !allowedSource(getMessagesController().getChat(-item.getDialogId()))) return;
+                if (playingPage == this && player != null && !videoPaused) {
+                    videoPaused = true;
+                    player.pause();
+                } else {
+                    videoPaused = false;
+                    manualPlayback = true;
+                    activateVisible();
+                }
+                refreshControls();
+            });
+            audio.setOnClickListener(v -> {
+                muted = !muted;
+                if (player != null) player.setMute(muted);
+                refreshControls();
+            });
+            open.setText(text(R.string.MediaFeedActions));
+            open.setOnClickListener(v -> showMediaActions());
+        }
+
+        private void showMediaActions() {
+            if (!usableItem() || getParentActivity() == null) return;
+            final MessageObject target = item;
+            new AlertDialog.Builder(getParentActivity()).setTitle(info.getText())
+                    .setItems(new CharSequence[]{
+                            text(R.string.MediaFeedOpen),
+                            text(R.string.MediaFeedReactInChat),
+                            text(target.messageOwner.replies != null && target.messageOwner.replies.comments
+                                    ? R.string.MediaFeedComments : R.string.MediaFeedRepliesInChat),
+                            text(R.string.MediaFeedShare),
+                            text(R.string.MediaFeedOpenToSave)
+                    }, (dialog, which) -> {
+                        if (item != target || !usableItem()) return;
+                        if (which == 3) {
+                            if (currentAccount != UserConfig.selectedAccount) return;
+                            ArrayList<MessageObject> messages = new ArrayList<>();
+                            messages.add(target);
+                            stopVideo();
+                            showDialog(new ShareAlert(getParentActivity(), messages, null,
+                                    ChatObject.isChannel(getMessagesController().getChat(-target.getDialogId())), null, false));
+                        } else if (which == 4) {
+                            // PhotoViewer uses the active account for its own file and download actions.
+                            if (currentAccount != UserConfig.selectedAccount) return;
+                            stopVideo();
+                            PhotoViewer viewer = PhotoViewer.getInstance();
+                            viewer.setParentActivity(MediaFeedFragment.this);
+                            previewOpen = viewer.openPhoto(target, 0L, 0L, 0L,
+                                    new PhotoViewer.EmptyPhotoViewerProvider() {
+                                        @Override public void willHidePhotoViewer() {
+                                            previewOpen = false;
+                                            if (list != null) list.post(MediaFeedFragment.this::activateVisible);
+                                        }
+                                    }, true);
+                            refreshControls();
+                        } else {
+                            openOriginal(target, which == 2);
+                        }
+                    }).show();
+        }
+
+        private boolean usableItem() {
+            return item != null && item.canForwardMessage() &&
+                    allowedSource(getMessagesController().getChat(-item.getDialogId()));
+        }
+
+        private void openOriginal(MessageObject target, boolean openComments) {
+
+                Bundle args = new Bundle();
+                args.putLong("chat_id", -target.getDialogId());
+                args.putInt("message_id", target.getId());
+                if (openComments && target.messageOwner.replies != null && target.messageOwner.replies.comments) {
+                    args.putInt("media_feed_comment_message_id", target.getId());
+                    args.putLong("media_feed_comment_channel_id", target.messageOwner.replies.channel_id);
+                    args.putInt("media_feed_comment_read_max", target.messageOwner.replies.read_max_id);
+                }
+                if (getMessagesController().checkCanOpenChat(args, MediaFeedFragment.this)) {
+                    ChatActivity chat = new ChatActivity(args);
+                    chat.setCurrentAccount(currentAccount);
+                    presentFragment(chat);
+                }
+        }
+
+        private TextView label(Context c, int sp) {
+            TextView view = new TextView(c);
+            view.setTextSize(sp);
+            view.setTextColor(Color.WHITE);
+            view.setMinHeight(AndroidUtilities.dp(48));
+            view.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            return view;
+        }
+
+        void bind(MessageObject object) {
+            clear();
+            TLRPC.Chat chat = getMessagesController().getChat(-object.getDialogId());
+            if (!allowedSource(chat)) return;
+            item = object;
+            info.setText(chat.title);
+            image.setContentDescription(text(object.isVideo()
+                    ? R.string.MediaFeedVideo : R.string.MediaFeedPhoto));
+            ImageLocation location = null;
+            TLRPC.Photo photo = object.getPhoto();
+            TLRPC.Document doc = object.getDocument();
+            if (object.isPhoto() && photo != null) {
+                location = ImageLocation.getForPhoto(
+                        FileLoader.getClosestPhotoSizeWithSize(photo.sizes, dataSaver ? 400 : 1280), photo);
+            } else if (doc != null) {
+                location = ImageLocation.getForDocument(
+                        FileLoader.getClosestPhotoSizeWithSize(doc.thumbs, dataSaver ? 320 : 720), doc);
+            }
+            if (location != null) image.setImage(location, dataSaver ? "320_540" : "720_1200",
+                    (android.graphics.drawable.Drawable) null, object);
+            playback.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
+            audio.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
+            open.setVisibility(View.VISIBLE);
+            refreshControls();
+        }
+
+        void refreshControls() {
+            playback.setText(text(playingPage == this && player != null && !videoPaused ? R.string.MediaFeedPause : R.string.MediaFeedPlay));
+            audio.setText(text(muted ? R.string.MediaFeedUnmute : R.string.MediaFeedMute));
+        }
+
+        void clear() {
+            item = null;
+            videoPaused = false;
+            manualPlayback = false;
+            info.setText("");
+            image.clearImage();
+            image.setContentDescription(null);
+            playback.setVisibility(View.GONE);
+            audio.setVisibility(View.GONE);
+            open.setVisibility(View.GONE);
+        }
+    }
+}

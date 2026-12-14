@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">Verwijderde berichten doorschijnend tonen</string>
     <string name="ArticleTranslationProvider">Vertaaldienst voor artikelen</string>
     <string name="EnableSeparateArticleTranslator">Andere vertaaldienst voor artikelen gebruiken</string>
-    <string name="DisableCrashlyticsCollection">Firebase Crashlytics uitschakelen</string>
     <string name="ShowStickersRowToplevel">Stickers tonen in de hoofdinstellingen</string>
     <string name="HideShareButtonInChannel">Zijknop \"Delen\" verbergen</string>
     <string name="DeleteCloudBackup">Clouddata wissen</string>

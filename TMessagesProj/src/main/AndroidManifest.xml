@@ -930,9 +930,6 @@
         <uses-library android:name="com.google.android.maps" android:required="false"/>
         <uses-library android:name="org.apache.http.legacy" android:required="false" />
 
-        <meta-data
-            android:name="google_analytics_adid_collection_enabled"
-            android:value="false" />
 
         <receiver android:name="top.nkbe.niagram.SaveToDownloadReceiver" android:exported="false">
             <intent-filter>
@@ -969,7 +966,6 @@
             android:name="miui.continuity.policy"
             android:value="5" />
 
-        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
 
     </application>
 

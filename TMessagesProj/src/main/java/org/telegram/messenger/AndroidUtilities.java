@@ -109,7 +109,6 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
-import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.Interpolator;
@@ -6921,10 +6920,6 @@ public class AndroidUtilities {
                 // which only exists on API 35+. Swallow the error and continue
                 // dispatching to remaining children.
                 FileLog.e("fixedDispatchApplyWindowInsets: api=" + Build.VERSION.SDK_INT + " " + e.getMessage());
-                try {
-                    FirebaseCrashlytics.getInstance().log("fixedDispatchApplyWindowInsets_NoSuchMethodError_caught api=" + Build.VERSION.SDK_INT + " msg=" + e.getMessage());
-                } catch (Throwable ignore) {
-                }
             }
         }
         return insets;
@@ -7001,10 +6996,6 @@ public class AndroidUtilities {
             return systemInsets;
         } catch (NoSuchMethodError e) {
             FileLog.e("getDefaultWindowInsets: api=" + Build.VERSION.SDK_INT + " " + e.getMessage());
-            try {
-                FirebaseCrashlytics.getInstance().log("getDefaultWindowInsets_NoSuchMethodError_caught api=" + Build.VERSION.SDK_INT + " msg=" + e.getMessage());
-            } catch (Throwable ignore) {
-            }
 
             // Fallback 1: Try statusBars | navigationBars (without displayCutout which might include problematic bits)
             try {

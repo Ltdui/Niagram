@@ -3,11 +3,14 @@ import org.gradle.internal.os.OperatingSystem
 
 plugins {
     id 'com.android.application'
-    id 'com.google.gms.google-services'
-    id 'com.google.firebase.crashlytics'
     id 'org.telegram.build-plugin'
     id 'org.telegram.build-app-plugin'
     id 'idea'
+}
+
+// A Firebase project owned by this fork is optional for local/test builds.
+if (file('google-services.json').isFile()) {
+    apply plugin: 'com.google.gms.google-services'
 }
 
 idea {
@@ -317,8 +320,6 @@ dependencies {
     api project(':TMessagesProj_Modules:jlatexmath')
     api project(':TMessagesProj_Modules:webrtc')
     implementation 'com.google.firebase:firebase-messaging:25.1.2'
-    implementation 'com.google.firebase:firebase-crashlytics:20.1.0'
-    implementation 'com.google.firebase:firebase-analytics:22.2.0'
     implementation 'com.google.android.gms:play-services-auth:21.6.0'
     implementation 'com.google.android.gms:play-services-vision:20.1.3'
     implementation 'com.google.android.gms:play-services-location:21.4.0'

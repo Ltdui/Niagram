@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">Pesan Dihapus Tampil Transparan</string>
     <string name="ArticleTranslationProvider">Penyedia Terjemahan Artikel</string>
     <string name="EnableSeparateArticleTranslator">Gunakan Penyedia yang Berbeda untuk Artikel</string>
-    <string name="DisableCrashlyticsCollection">Nonaktifkan Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">Tampilkan Stiker di Pengaturan Utama</string>
     <string name="HideShareButtonInChannel">Sembunyikan Tombol \"Bagikan\" di Sisi</string>
     <string name="DeleteCloudBackup">Bersihkan data cloud</string>

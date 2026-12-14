@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">Tin nhắn đã xóa bán trong suốt</string>
     <string name="ArticleTranslationProvider">Nhà cung cấp dịch bài viết</string>
     <string name="EnableSeparateArticleTranslator">Dùng nhà cung cấp riêng cho bài viết</string>
-    <string name="DisableCrashlyticsCollection">Tắt Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">Hiển thị Sticker ở Cài đặt chính</string>
     <string name="HideShareButtonInChannel">Ẩn nút \"Chia sẻ\" bên cạnh</string>
     <string name="DeleteCloudBackup">Xóa dữ liệu đám mây</string>

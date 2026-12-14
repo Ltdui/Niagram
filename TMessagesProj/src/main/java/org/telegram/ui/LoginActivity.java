@@ -3306,6 +3306,10 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 changePhoneCode.settings = settings;
                 req = changePhoneCode;
             } else {
+                if (!NekoXConfig.hasConfiguredTelegramApi()) {
+                    NekoXConfig.showCustomApiBottomSheet(LoginActivity.this);
+                    return;
+                }
                 ConnectionsManager.getInstance(currentAccount).cleanup(false);
 
                 TLRPC.TL_auth_sendCode sendCode = new TLRPC.TL_auth_sendCode();

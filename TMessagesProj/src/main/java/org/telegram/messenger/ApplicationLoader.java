@@ -30,7 +30,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.PowerManager;
-import android.os.Process;
 import android.os.SystemClock;
 import android.telephony.TelephonyManager;
 import android.util.Log;
@@ -62,13 +61,10 @@ import java.io.File;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 
-import top.nkbe.niagram.utils.AndroidUtil;
 import top.nkbe.niagram.config.NyaConfig;
 import top.nkbe.niagram.helpers.remote.ApkDownloader;
 import top.nkbe.niagram.helpers.remote.SilentApkInstaller;
 import top.nkbe.niagram.utils.ProxyUtil;
-import com.google.firebase.analytics.FirebaseAnalytics;
-import com.google.firebase.crashlytics.FirebaseCrashlytics;
 
 import static android.os.Build.VERSION.SDK_INT;
 
@@ -103,11 +99,9 @@ public class ApplicationLoader extends Application {
     private static PushListenerController.IPushListenerServiceProvider pushProvider;
     private static IMapsProvider mapsProvider;
     private static ILocationServiceProvider locationServiceProvider;
-    private Thread.UncaughtExceptionHandler systemUncaughtExceptionHandler;
 
     @Override
     protected void attachBaseContext(Context base) {
-        systemUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler();
         super.attachBaseContext(base);
         try {
             applicationContext = getApplicationContext();
@@ -280,13 +274,6 @@ public class ApplicationLoader extends Application {
         SharedConfig.loadConfig();
         NyaConfig.init();
         SharedPrefsHelper.init(applicationContext);
-        boolean enableDiagnostics = AndroidUtil.shouldEnableCrashlytics();
-        FirebaseCrashlytics.getInstance().setCrashlyticsCollectionEnabled(enableDiagnostics);
-        try {
-            FirebaseAnalytics.getInstance(applicationContext).setAnalyticsCollectionEnabled(enableDiagnostics);
-        } catch (Exception e) {
-            FileLog.e(e);
-        }
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
             UserConfig.getInstance(a).loadConfig();
             MessagesController.getInstance(a);
@@ -343,7 +330,6 @@ public class ApplicationLoader extends Application {
         }
 
         super.onCreate();
-        installCrashReportFilter();
 
         // The widget engine's isolated process has no files, network or accounts: none of the client starts there.
         if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
@@ -912,20 +898,4 @@ public class ApplicationLoader extends Application {
         return null;
     }
 
-    private void installCrashReportFilter() {
-        Thread.UncaughtExceptionHandler crashlyticsHandler = Thread.getDefaultUncaughtExceptionHandler();
-        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
-            if (AndroidUtil.shouldReportCrashToCrashlytics(error)) {
-                if (crashlyticsHandler != null) {
-                    crashlyticsHandler.uncaughtException(thread, error);
-                    return;
-                }
-            } else if (systemUncaughtExceptionHandler != null) {
-                systemUncaughtExceptionHandler.uncaughtException(thread, error);
-                return;
-            }
-            Process.killProcess(Process.myPid());
-            System.exit(10);
-        });
-    }
 }

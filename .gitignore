@@ -16,3 +16,4 @@ TMessagesProj/afat/
 TMessagesProj/jni/ffmpeg/build_android
 *.keystore
 *.jks
+/TMessagesProj/google-services.json

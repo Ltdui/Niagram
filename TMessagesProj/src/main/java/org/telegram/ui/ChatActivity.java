@@ -30568,6 +30568,20 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
         super.onTransitionAnimationEnd(isOpen, backward);
+        if (isOpen && !backward && currentChat != null && getArguments() != null) {
+            Bundle feedArgs = getArguments();
+            int commentId = feedArgs.getInt("media_feed_comment_message_id", 0);
+            if (commentId != 0) {
+                feedArgs.remove("media_feed_comment_message_id");
+                long linked = feedArgs.getLong("media_feed_comment_channel_id", 0);
+                int readMax = feedArgs.getInt("media_feed_comment_read_max", 0);
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (getParentActivity() != null && currentChat != null) {
+                        openDiscussionMessageChat(currentChat.id, null, commentId, linked, readMax, 0, null);
+                    }
+                });
+            }
+        }
         if (isOpen) {
             if (backward) {
                 if (showPinBulletin && pinBulletin != null) {

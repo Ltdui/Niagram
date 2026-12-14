@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">عرض الرسائل المحذوفة بشكل شفاف</string>
     <string name="ArticleTranslationProvider">مزوّد ترجمة المقالات</string>
     <string name="EnableSeparateArticleTranslator">استخدام مزوّد مختلف للمقالات</string>
-    <string name="DisableCrashlyticsCollection">تعطيل Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">إظهار الملصقات في الإعدادات الرئيسية</string>
     <string name="HideShareButtonInChannel">إخفاء زر «مشاركة» الجانبي</string>
     <string name="DeleteCloudBackup">مسح البيانات السحابية</string>

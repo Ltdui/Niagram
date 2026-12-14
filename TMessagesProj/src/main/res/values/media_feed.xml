@@ -1,0 +1,30 @@
+<resources>
+    <string name="MediaFeedTitle">Media feed</string>
+    <string name="MediaFeedRetry">Could not load media. Tap to retry.</string>
+    <string name="MediaFeedEmpty">No available photos or videos from joined groups or channels.</string>
+    <string name="MediaFeedMore">Look for more media</string>
+    <string name="MediaFeedVideoError">Could not play this video. Open the original message.</string>
+    <string name="MediaFeedOpen">Open original message</string>
+    <string name="MediaFeedVideo">Video</string>
+    <string name="MediaFeedPhoto">Photo</string>
+    <string name="MediaFeedPlay">Play</string>
+    <string name="MediaFeedPause">Pause</string>
+    <string name="MediaFeedUnmute">Turn sound on</string>
+    <string name="MediaFeedMute">Mute</string>
+    <string name="MediaFeedRateLimited">Telegram rate limit. Try again when this message changes.</string>
+    <string name="MediaFeedOptions">Media feed settings</string>
+    <string name="MediaFeedSources">Filter by source</string>
+    <string name="MediaFeedAllSources">All joined sources</string>
+    <string name="MediaFeedAutoplay">Autoplay videos</string>
+    <string name="MediaFeedWifiOnly">Wi-Fi-only autoplay</string>
+    <string name="MediaFeedDataSaver">Data saver</string>
+    <string name="MediaFeedOn">On</string>
+    <string name="MediaFeedOff">Off</string>
+    <string name="MediaFeedActions">Media actions</string>
+    <string name="MediaFeedReactInChat">React in original chat</string>
+    <string name="MediaFeedComments">Open comments</string>
+    <string name="MediaFeedRepliesInChat">View replies in original chat</string>
+    <string name="MediaFeedShare">Share to Telegram</string>
+    <string name="MediaFeedOpenToSave">Open media to download or save</string>
+    <string name="MediaFeedCredentialSaveError">Could not securely save the API credentials.</string>
+</resources>

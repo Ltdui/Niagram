@@ -7,6 +7,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.text.InputType;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.AtomicFile;
 import android.text.TextUtils;
 import android.view.View;
 import android.widget.EditText;
@@ -24,6 +27,15 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.LaunchActivity;
 
 import java.util.Locale;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.util.Arrays;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import kotlin.Unit;
@@ -48,7 +60,78 @@ public class NekoXConfig {
 
     public static int customApi = preferences.getInt("custom_api", 0);
     public static int customAppId = preferences.getInt("custom_app_id", 0);
-    public static String customAppHash = preferences.getString("custom_app_hash", "");
+    public static String customAppHash = loadCustomHash();
+
+    private static final String API_KEY_ALIAS = "niagram.telegram.api.hash";
+    private static final int GCM_IV_BYTES = 12;
+    private static final int HASH_PAYLOAD_BYTES = GCM_IV_BYTES + 32 + 16;
+
+    private static AtomicFile hashFile() {
+        return new AtomicFile(new File(ApplicationLoader.applicationContext.getNoBackupFilesDir(),
+                "telegram_custom_api_hash.v1"));
+    }
+
+    private static SecretKey hashKey(boolean create) throws Exception {
+        KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+        keys.load(null);
+        if (keys.containsAlias(API_KEY_ALIAS)) return (SecretKey) keys.getKey(API_KEY_ALIAS, null);
+        if (!create) throw new IllegalStateException("Telegram API key not available");
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(API_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
+        return generator.generateKey();
+    }
+
+    private static String loadCustomHash() {
+        if (customApi != API_TYPE_CUSTOM && customApi != 3) return "";
+        try {
+            AtomicFile file = hashFile();
+            if (file.getBaseFile().isFile()) {
+                byte[] payload = file.readFully();
+                if (payload.length != HASH_PAYLOAD_BYTES) return "";
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                cipher.init(Cipher.DECRYPT_MODE, hashKey(false),
+                        new GCMParameterSpec(128, Arrays.copyOf(payload, GCM_IV_BYTES)));
+                return new String(cipher.doFinal(payload, GCM_IV_BYTES, payload.length - GCM_IV_BYTES),
+                        StandardCharsets.US_ASCII);
+            }
+            String previous = preferences.getString("custom_app_hash", "");
+            if (previous.matches("[0-9a-fA-F]{32}") && storeCustomHash(previous)) {
+                preferences.edit().remove("custom_app_hash").commit();
+                return previous;
+            }
+        } catch (Exception ignored) {
+            // A lost or invalidated Keystore key requires local re-entry.
+        }
+        return "";
+    }
+
+    private static boolean storeCustomHash(String hash) {
+        if (!hash.matches("[0-9a-fA-F]{32}")) return false;
+        AtomicFile file = hashFile();
+        FileOutputStream output = null;
+        try {
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, hashKey(true));
+            byte[] nonce = cipher.getIV();
+            if (nonce.length != GCM_IV_BYTES) return false;
+            byte[] ciphertext = cipher.doFinal(hash.getBytes(StandardCharsets.US_ASCII));
+            output = file.startWrite();
+            output.write(nonce);
+            output.write(ciphertext);
+            file.finishWrite(output);
+            return true;
+        } catch (Exception ignored) {
+            if (output != null) file.failWrite(output);
+            return false;
+        }
+    }
+
+    public static boolean hasConfiguredTelegramApi() {
+        return currentAppId() > 0 && currentAppHash().matches("[0-9a-fA-F]{32}");
+    }
 
     public static int currentAppId() {
         if (customApi == API_TYPE_OFFICIAL) {
@@ -71,11 +154,12 @@ public class NekoXConfig {
     }
 
     public static void saveCustomApi() {
+        if (customApi != API_TYPE_CUSTOM && customApi != 3) hashFile().delete();
         preferences.edit()
                 .putInt("custom_api", customApi)
                 .putInt("custom_app_id", customAppId)
-                .putString("custom_app_hash", customAppHash)
-                .apply();
+                .remove("custom_app_hash")
+                .commit();
     }
 
     public static String formatLang(String name) {
@@ -127,7 +211,8 @@ public class NekoXConfig {
             return Unit.INSTANCE;
         });
 
-        builder.addRadioItem(getString(R.string.CustomApiOfficial), useApiType.get() == API_TYPE_OFFICIAL, (cell) -> {
+        /* The developer-owned API setup does not borrow another client identity. */
+        if (BuildConfig.APP_ID != 0) builder.addRadioItem(getString(R.string.CustomApiOfficial), useApiType.get() == API_TYPE_OFFICIAL, (cell) -> {
             useApiType.set(API_TYPE_OFFICIAL);
             builder.doRadioCheck(cell);
             for (EditText input : inputs) {
@@ -152,6 +237,10 @@ public class NekoXConfig {
         }
 
         inputs[1] = builder.addEditText("App Hash");
+        inputs[1].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            inputs[1].setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
         if (!TextUtils.isEmpty(NekoXConfig.customAppHash) && (NekoXConfig.customApi == API_TYPE_CUSTOM || NekoXConfig.customApi == 3)) {
             inputs[1].setText(NekoXConfig.customAppHash);
         }
@@ -186,21 +275,24 @@ public class NekoXConfig {
                     return Unit.INSTANCE;
                 }
                 try {
-                    if (Integer.parseInt(appIdStr) == 0) {
+                    if (Integer.parseInt(appIdStr) <= 0) {
                         AndroidUtil.showInputError(inputs[0]);
                         return Unit.INSTANCE;
                     }
                 } catch (NumberFormatException e) {
                     AndroidUtil.showInputError(inputs[0]);
-                    FileLog.e(e);
                     return Unit.INSTANCE;
                 }
 
-                if (isAppHashEmpty || appHashStr.length() != 32) {
+                if (isAppHashEmpty || !appHashStr.matches("[0-9a-fA-F]{32}")) {
                     AndroidUtil.showInputError(inputs[1]);
                     return Unit.INSTANCE;
                 }
 
+                if (!storeCustomHash(appHashStr)) {
+                    inputs[1].setError(getString(R.string.MediaFeedCredentialSaveError));
+                    return Unit.INSTANCE;
+                }
                 NekoXConfig.customApi = API_TYPE_CUSTOM;
                 NekoXConfig.customAppId = Integer.parseInt(appIdStr);
                 NekoXConfig.customAppHash = appHashStr;

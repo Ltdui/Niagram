@@ -1,0 +1,30 @@
+<resources>
+    <string name="MediaFeedTitle">মিডিয়া ফিড</string>
+    <string name="MediaFeedRetry">মিডিয়া ফিড লোড হয়নি। আবার চেষ্টা করতে চাপো।</string>
+    <string name="MediaFeedEmpty">যোগ দেওয়া গ্রুপ বা চ্যানেলে দেখার মতো ছবি বা ভিডিও নেই।</string>
+    <string name="MediaFeedMore">আরও ছবি বা ভিডিও খোঁজো</string>
+    <string name="MediaFeedVideoError">ভিডিওটি চালানো যায়নি। মূল মেসেজ খুলে দেখো।</string>
+    <string name="MediaFeedOpen">মূল মেসেজ খোলো</string>
+    <string name="MediaFeedVideo">ভিডিও</string>
+    <string name="MediaFeedPhoto">ছবি</string>
+    <string name="MediaFeedPlay">চালাও</string>
+    <string name="MediaFeedPause">থামাও</string>
+    <string name="MediaFeedUnmute">শব্দ চালু করো</string>
+    <string name="MediaFeedMute">শব্দ বন্ধ করো</string>
+    <string name="MediaFeedRateLimited">টেলিগ্রামের অনুরোধের সীমা পূর্ণ। এই বার্তাটি বদলালে আবার চেষ্টা করো।</string>
+    <string name="MediaFeedOptions">মিডিয়া ফিডের সেটিংস</string>
+    <string name="MediaFeedSources">উৎস বাছাই</string>
+    <string name="MediaFeedAllSources">যোগ দেওয়া সব উৎস</string>
+    <string name="MediaFeedAutoplay">ভিডিও নিজে থেকে চালাও</string>
+    <string name="MediaFeedWifiOnly">শুধু Wi-Fi-তে নিজে থেকে চালাও</string>
+    <string name="MediaFeedDataSaver">ডেটা সেভার</string>
+    <string name="MediaFeedOn">চালু</string>
+    <string name="MediaFeedOff">বন্ধ</string>
+    <string name="MediaFeedActions">মিডিয়া অপশন</string>
+    <string name="MediaFeedReactInChat">মূল চ্যাটে রিঅ্যাকশন দাও</string>
+    <string name="MediaFeedComments">মন্তব্য খোলো</string>
+    <string name="MediaFeedRepliesInChat">মূল চ্যাটে উত্তর দেখো</string>
+    <string name="MediaFeedShare">Telegram-এ শেয়ার করো</string>
+    <string name="MediaFeedOpenToSave">ডাউনলোড বা সেভ করতে খোলো</string>
+    <string name="MediaFeedCredentialSaveError">API তথ্য নিরাপদে সেভ করা যায়নি।</string>
+</resources>

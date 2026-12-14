@@ -89,7 +89,6 @@
     <string name="TranslucentDeletedMessages">Messages supprimés translucides</string>
     <string name="ArticleTranslationProvider">Fournisseur de traduction des articles</string>
     <string name="EnableSeparateArticleTranslator">Utiliser un autre fournisseur pour les articles</string>
-    <string name="DisableCrashlyticsCollection">Désactiver Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">Afficher les stickers dans les paramètres principaux</string>
     <string name="HideShareButtonInChannel">Masquer le bouton « Partager » latéral</string>
     <string name="DeleteCloudBackup">Effacer les données du cloud</string>

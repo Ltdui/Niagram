@@ -185,7 +185,6 @@
     <string name="TranslucentDeletedMessages">Półprzezroczyste usunięte wiadomości</string>
     <string name="ArticleTranslationProvider">Dostawca tłumaczeń artykułów</string>
     <string name="EnableSeparateArticleTranslator">Użyj innego dostawcy dla artykułów</string>
-    <string name="DisableCrashlyticsCollection">Wyłącz Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">Pokaż naklejki w ustawieniach głównych</string>
     <string name="HideShareButtonInChannel">Ukryj boczny przycisk „Udostępnij”</string>
     <string name="DeleteCloudBackup">Wyczyść dane w chmurze</string>

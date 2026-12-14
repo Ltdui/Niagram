@@ -150,7 +150,6 @@
     <string name="TranslucentDeletedMessages">Напівпрозорі видалені повідомлення</string>
     <string name="ArticleTranslationProvider">Сервіс перекладу статей</string>
     <string name="EnableSeparateArticleTranslator">Використовувати інший сервіс для статей</string>
-    <string name="DisableCrashlyticsCollection">Вимкнути Firebase Crashlytics</string>
     <string name="ShowStickersRowToplevel">Показувати наліпки в основних налаштуваннях</string>
     <string name="HideShareButtonInChannel">Сховати бокову кнопку «Поділитися»</string>
     <string name="DeleteCloudBackup">Видалити дані з хмари</string>
