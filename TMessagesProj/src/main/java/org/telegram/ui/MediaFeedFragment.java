@@ -260,8 +260,6 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         exploreRow(rows, wording(context, "Channel Subscriptions", "সাবস্ক্রাইব করা চ্যানেল"),
                 () -> presentFragment(new MediaFeedFragment(currentAccount, CHANNEL_FLOW)));
         exploreRow(rows, wording(context, "Music Playlist", "মিউজিক প্লেলিস্ট"), this::showMusicSources);
-        exploreRow(rows, localText(context, R.string.MediaFeedTitle),
-                () -> presentFragment(new MediaFeedFragment(currentAccount, ALL_MEDIA)));
         fragmentView = scroll;
         return scroll;
     }
