@@ -1,7 +1,11 @@
 /* Niagram joined-chat media feed. Distributed under the repository's GPL terms. */
 package org.telegram.ui;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -53,6 +57,9 @@ import java.util.List;
 import top.nkbe.niagram.helpers.ChatLockManager;
 
 public final class MediaFeedFragment extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
+    private static final int EXPLORE = 0, ALL_MEDIA = 1, GROUP_VIDEOS = 2, CHANNEL_FLOW = 3;
+    private final int mode;
+    private Integer previousOrientation;
     private static final int PER_CHAT_LIMIT = 8;
     private static final int CHAT_QUERIES_PER_BATCH = 4;
     private static final int DISCOVERY_TIMEOUT_MS = 12_000;
@@ -64,7 +71,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     private final PagerSnapHelper snap = new PagerSnapHelper();
     private RecyclerView list;
     private LinearLayoutManager layout;
-    private FeedAdapter adapter;
+    private RecyclerView.Adapter<?> adapter;
     private TextView status;
     private ProgressBar loadingView;
     private VideoPlayer player;
@@ -113,11 +120,18 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     }
 
     public MediaFeedFragment(int account) {
+        this(account, EXPLORE);
+    }
+
+    private MediaFeedFragment(int account, int mode) {
         setCurrentAccount(account);
+        this.mode = mode;
+        videosOnly = mode == GROUP_VIDEOS;
     }
 
     @Override public boolean onFragmentCreate() {
         if (!super.onFragmentCreate()) return false;
+        if (mode == EXPLORE) return true;
         getNotificationCenter().addObserver(this, NotificationCenter.dialogsNeedReload);
         getNotificationCenter().addObserver(this, NotificationCenter.messagesDeleted);
         getNotificationCenter().addObserver(this, NotificationCenter.didUpdateConnectionState);
@@ -129,21 +143,27 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     }
 
     @Override public View createView(Context context) {
-        actionBar.setTitle(localText(context, R.string.MediaFeedTitle));
+        if (mode == EXPLORE) return createExplore(context);
+        actionBar.setTitle(mode == GROUP_VIDEOS ? wording(context, "Group Videos", "গ্রুপ ভিডিও")
+                : mode == CHANNEL_FLOW ? wording(context, "Channel Flow", "চ্যানেল ফ্লো")
+                : localText(context, R.string.MediaFeedTitle));
         actionBar.setBackButtonImage(R.drawable.ic_ab_back);
         actionBar.createMenu().addItem(1, R.drawable.ic_ab_other)
                 .setContentDescription(text(R.string.MediaFeedOptions));
         actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override public void onItemClick(int id) {
                 if (id == -1) finishFragment();
-                if (id == 1) showOptions();
+                if (id == 1) {
+                    if (mode == CHANNEL_FLOW) showChannelOptions();
+                    else showOptions();
+                }
             }
         });
         FrameLayout root = new FrameLayout(context);
         root.setBackgroundColor(Color.BLACK);
         list = new RecyclerView(context);
         layout = new LinearLayoutManager(context);
-        adapter = new FeedAdapter();
+        adapter = mode == CHANNEL_FLOW ? new ChannelAdapter() : new FeedAdapter();
         list.setLayoutManager(layout);
         list.setAdapter(adapter);
         list.setItemAnimator(null);
@@ -151,7 +171,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         layout.setItemPrefetchEnabled(!dataSaver);
         list.setOverScrollMode(View.OVER_SCROLL_NEVER);
         snap.attachToRecyclerView(null);
-        snap.attachToRecyclerView(list);
+        if (mode != CHANNEL_FLOW) snap.attachToRecyclerView(list);
         LinearLayout body = new LinearLayout(context);
         body.setOrientation(LinearLayout.VERTICAL);
         root.addView(body, new FrameLayout.LayoutParams(-1, -1));
@@ -169,7 +189,13 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             resetFeed();
         });
         filters.addView(sourceControl, new LinearLayout.LayoutParams(0, -2, 1));
-        filters.addView(videoControl, new LinearLayout.LayoutParams(0, -2, 1));
+        if (mode == ALL_MEDIA) filters.addView(videoControl, new LinearLayout.LayoutParams(0, -2, 1));
+        if (mode == CHANNEL_FLOW) {
+            TextView refresh = control(context);
+            refresh.setText(wording(context, "Refresh", "রিফ্রেশ"));
+            refresh.setOnClickListener(v -> resetFeed());
+            filters.addView(refresh, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         refreshFilters();
         FrameLayout content = new FrameLayout(context);
         body.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -208,6 +234,129 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         fragmentView = root;
         refreshStatus();
         return root;
+    }
+
+    private View createExplore(Context context) {
+        actionBar.setTitle(wording(context, "Explore", "এক্সপ্লোর"));
+        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
+        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
+            @Override public void onItemClick(int id) {
+                if (id == -1) finishFragment();
+            }
+        });
+        android.widget.ScrollView scroll = new android.widget.ScrollView(context);
+        scroll.setBackgroundColor(getThemedColor(org.telegram.ui.ActionBar.Theme.key_windowBackgroundGray));
+        LinearLayout rows = new LinearLayout(context);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(rows, new FrameLayout.LayoutParams(-1, -2));
+        exploreRow(rows, wording(context, "Content search", "কনটেন্ট খোঁজো"), () -> {
+            DialogsActivity search = new DialogsActivity(null);
+            search.setCurrentAccount(currentAccount);
+            search.setSearchString("");
+            presentFragment(search);
+        });
+        exploreRow(rows, wording(context, "Group Videos", "গ্রুপ ভিডিও"),
+                () -> presentFragment(new MediaFeedFragment(currentAccount, GROUP_VIDEOS)));
+        exploreRow(rows, wording(context, "Channel Subscriptions", "সাবস্ক্রাইব করা চ্যানেল"),
+                () -> presentFragment(new MediaFeedFragment(currentAccount, CHANNEL_FLOW)));
+        exploreRow(rows, wording(context, "Music Playlist", "মিউজিক প্লেলিস্ট"), this::showMusicSources);
+        exploreRow(rows, localText(context, R.string.MediaFeedTitle),
+                () -> presentFragment(new MediaFeedFragment(currentAccount, ALL_MEDIA)));
+        fragmentView = scroll;
+        return scroll;
+    }
+
+    private void exploreRow(LinearLayout parent, String label, Runnable onClick) {
+        TextView row = control(parent.getContext());
+        row.setText(label);
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        row.setTextColor(getThemedColor(org.telegram.ui.ActionBar.Theme.key_windowBackgroundWhiteBlackText));
+        row.setTextSize(17);
+        row.setMinHeight(AndroidUtilities.dp(56));
+        int pad = AndroidUtilities.dp(16);
+        row.setPaddingRelative(pad, 0, pad, 0);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = AndroidUtilities.dp(2);
+        FrameLayout surface = new FrameLayout(parent.getContext());
+        surface.setBackgroundColor(getThemedColor(org.telegram.ui.ActionBar.Theme.key_windowBackgroundWhite));
+        surface.addView(row, new FrameLayout.LayoutParams(-1, -2));
+        parent.addView(surface, params);
+        row.setOnClickListener(v -> onClick.run());
+    }
+
+    private void showChannelOptions() {
+        Activity host = getParentActivity();
+        if (host == null) return;
+        CharSequence[] options = {wording(host, "Choose channels", "চ্যানেল বাছো"),
+                wording(host, "Refresh", "রিফ্রেশ")};
+        showDialog(new AlertDialog.Builder(host).setItems(options, (dialog, which) -> {
+            if (which == 0) showSources();
+            else resetFeed();
+        }).create());
+    }
+
+    private void showMusicSources() {
+        Activity host = getParentActivity();
+        if (host == null || currentAccount != UserConfig.selectedAccount) return;
+        ArrayList<CharSequence> names = new ArrayList<>();
+        ArrayList<Long> ids = new ArrayList<>();
+        HashSet<Long> seen = new HashSet<>();
+        for (TLRPC.Dialog dialog : getMessagesController().getAllDialogs()) {
+            if (!DialogObject.isChatDialog(dialog.id) || !seen.add(dialog.id)) continue;
+            TLRPC.Chat chat = getMessagesController().getChat(-dialog.id);
+            if (!allowedSource(chat)) continue;
+            names.add(chat.title);
+            ids.add(dialog.id);
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(host)
+                .setTitle(wording(host, "Music Playlist · choose a source", "মিউজিক প্লেলিস্ট · উৎস বাছো"));
+        if (ids.isEmpty()) {
+            dialog.setMessage(wording(host, "No groups or channels available.", "কোনো গ্রুপ বা চ্যানেল পাওয়া যায়নি।"));
+            dialog.setPositiveButton("OK", null);
+        } else {
+            dialog.setItems(names.toArray(new CharSequence[0]), (d, which) -> {
+                long id = ids.get(which);
+                if (!allowedSource(getMessagesController().getChat(-id))) return;
+                Bundle args = new Bundle();
+                args.putLong("dialog_id", id);
+                args.putInt("start_from", org.telegram.ui.Components.SharedMediaLayout.TAB_AUDIO);
+                MediaActivity music = new MediaActivity(args, null);
+                music.setCurrentAccount(currentAccount);
+                presentFragment(music);
+            });
+        }
+        showDialog(dialog.create());
+    }
+
+    private static String wording(Context context, String english, String bangla) {
+        return "bn".equals(context.getResources().getConfiguration().getLocales().get(0).getLanguage())
+                ? bangla : english;
+    }
+
+    private boolean onMobileNetwork(Context context) {
+        ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (manager == null) return false;
+        NetworkCapabilities capabilities = manager.getNetworkCapabilities(manager.getActiveNetwork());
+        return capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+    }
+
+    private void toggleLandscape() {
+        Activity host = getParentActivity();
+        if (host == null) return;
+        if (previousOrientation != null) {
+            restoreOrientation();
+        } else {
+            previousOrientation = host.getRequestedOrientation();
+            host.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        }
+    }
+
+    private void restoreOrientation() {
+        if (previousOrientation == null) return;
+        int orientation = previousOrientation;
+        previousOrientation = null;
+        Activity host = getParentActivity();
+        if (host != null) host.setRequestedOrientation(orientation);
     }
 
     private String text(int id) {
@@ -368,7 +517,8 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         TLRPC.TL_messages_search req = new TLRPC.TL_messages_search();
         req.peer = getMessagesController().getInputPeer(cursor.dialogId);
         req.q = "";
-        req.filter = videosOnly ? new TLRPC.TL_inputMessagesFilterVideo() : new TLRPC.TL_inputMessagesFilterPhotoVideo();
+        req.filter = mode == CHANNEL_FLOW ? new TLRPC.TL_inputMessagesFilterEmpty()
+                : videosOnly ? new TLRPC.TL_inputMessagesFilterVideo() : new TLRPC.TL_inputMessagesFilterPhotoVideo();
         req.limit = dataSaver ? 4 : PER_CHAT_LIMIT;
         req.offset_id = cursor.offsetId;
         int sequence = ++requestSequence;
@@ -438,11 +588,16 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         for (TLRPC.Message msg : result.messages) {
             if (msg.id <= 0 || MessageObject.getDialogId(msg) != cursor.dialogId
                     || deleted.contains(deletedKey(cursor.dialogId, msg.id))
-                    || msg.media == null || msg.noforwards || msg.ttl != 0
-                    || msg.ttl_period != 0 || msg.media.ttl_seconds != 0 || msg.media.spoiler
+                    || msg.noforwards || msg.ttl != 0 || msg.ttl_period != 0
+                    || (msg.media != null && (msg.media.ttl_seconds != 0 || msg.media.spoiler))
                     || (msg.restriction_reason != null && !msg.restriction_reason.isEmpty())) continue;
             MessageObject item = new MessageObject(currentAccount, msg, false, true);
-            if ((!item.isPhoto() && !item.isVideo()) || item.isSecretMedia() || item.isSensitive()) continue;
+            if (item.isSecretMedia() || item.isSensitive()) continue;
+            if (mode == CHANNEL_FLOW) {
+                if (!item.isPhoto() && !item.isVideo() && android.text.TextUtils.isEmpty(msg.message)) continue;
+            } else if (!item.isPhoto() && !item.isVideo()) {
+                continue;
+            }
             if (videosOnly && !item.isVideo()) continue;
             if (seen.add(cursor.dialogId + ":" + msg.id)) batch.add(item);
         }
@@ -548,6 +703,8 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
 
     private boolean allowedSource(TLRPC.Chat chat) {
         return ChatObject.isInChat(chat) && chat.migrated_to == null
+                && (mode != GROUP_VIDEOS || !ChatObject.isChannel(chat) || chat.megagroup)
+                && (mode != CHANNEL_FLOW || ChatObject.isChannel(chat) && !chat.megagroup)
                 && (!ChatObject.isChannel(chat) || chat.access_hash != 0)
                 && !ChatLockManager.isChatLocked(currentAccount, -chat.id)
                 && !chat.noforwards
@@ -570,6 +727,11 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
 
     private void activateVisible() {
         if (!foreground || list == null || destroyed || previewOpen || list.getScrollState() != RecyclerView.SCROLL_STATE_IDLE) return;
+        if (mode == CHANNEL_FLOW) {
+            if (layout.findLastVisibleItemPosition() >= media.size() - 4 && !failed && !discoveryStalled
+                    && emptyPages < MAX_CONSECUTIVE_EMPTY_PAGES) loadPage();
+            return;
+        }
         View view = snap.findSnapView(layout);
         if (!(view instanceof MediaPage)) return;
         MediaPage page = (MediaPage) view;
@@ -595,6 +757,10 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         if (list == null) return;
         for (int i = 0; i < list.getChildCount(); i++) {
             View child = list.getChildAt(i);
+            if (child instanceof ChannelCard) {
+                ChannelCard card = (ChannelCard) child;
+                if (!card.usable()) card.clear();
+            }
             if (child instanceof MediaPage) {
                 MediaPage page = (MediaPage) child;
                 if (page.item != null && !allowedSource(getMessagesController().getChat(-page.item.getDialogId()))) {
@@ -634,6 +800,8 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
                         h = oldWidth;
                     }
                     page.videoBox.setAspectRatio(w * ratio / h, rotation);
+                    page.wideVideo = w > h;
+                    page.refreshControls();
                 }
             }
             @Override public void onRenderedFirstFrame() {
@@ -688,6 +856,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     }
 
     @Override public void onFragmentDestroy() {
+        restoreOrientation();
         destroyed = true;
         stopVideo();
         snap.attachToRecyclerView(null);
@@ -698,6 +867,181 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         getNotificationCenter().removeObserver(this, NotificationCenter.messagesDeleted);
         getNotificationCenter().removeObserver(this, NotificationCenter.didUpdateConnectionState);
         super.onFragmentDestroy();
+    }
+
+    private final class ChannelAdapter extends RecyclerView.Adapter<ChannelHolder> {
+        @NonNull @Override public ChannelHolder onCreateViewHolder(@NonNull ViewGroup parent, int type) {
+            return new ChannelHolder(new ChannelCard(parent.getContext()));
+        }
+        @Override public void onBindViewHolder(@NonNull ChannelHolder holder, int position) {
+            holder.card.bind(media.get(position));
+        }
+        @Override public void onViewRecycled(@NonNull ChannelHolder holder) {
+            holder.card.clear();
+        }
+        @Override public int getItemCount() { return media.size(); }
+    }
+
+    private static final class ChannelHolder extends RecyclerView.ViewHolder {
+        final ChannelCard card;
+        ChannelHolder(ChannelCard card) {
+            super(card);
+            this.card = card;
+        }
+    }
+
+    private final class ChannelCard extends LinearLayout {
+        final TextView heading, caption, expand, translate, link, star;
+        final BackupImageView thumbnail;
+        MessageObject item;
+        boolean expanded;
+
+        ChannelCard(Context context) {
+            super(context);
+            setOrientation(VERTICAL);
+            RecyclerView.LayoutParams params = new RecyclerView.LayoutParams(-1, -2);
+            params.bottomMargin = AndroidUtilities.dp(8);
+            setLayoutParams(params);
+            int padding = AndroidUtilities.dp(16);
+            setPadding(padding, padding, padding, 0);
+            setBackgroundColor(0xff202024);
+            heading = control(context);
+            heading.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            heading.setTypeface(Typeface.DEFAULT_BOLD);
+            heading.setOnClickListener(v -> openPost());
+            addView(heading, new LinearLayout.LayoutParams(-1, -2));
+            caption = new TextView(context);
+            caption.setTextColor(Color.WHITE);
+            caption.setTextSize(16f);
+            addView(caption, new LinearLayout.LayoutParams(-1, -2));
+            expand = control(context);
+            expand.setOnClickListener(v -> {
+                if (usable()) {
+                    expanded = !expanded;
+                    applyExpanded();
+                }
+            });
+            addView(expand, new LinearLayout.LayoutParams(-1, -2));
+            translate = control(context);
+            translate.setText(wording(context, "Translate", "অনুবাদ করো"));
+            translate.setOnClickListener(v -> {
+                if (!usable() || getParentActivity() == null) return;
+                String language = getResources().getConfiguration().getLocales().get(0).getLanguage();
+                org.telegram.ui.Components.TranslateAlert2.showAlert(getParentActivity(),
+                        MediaFeedFragment.this, currentAccount,
+                        getMessagesController().getInputPeer(item.getDialogId()), item.getId(), false,
+                        "und", language, item.messageOwner.message, item.messageOwner.entities,
+                        false, null, null);
+            });
+            addView(translate, new LinearLayout.LayoutParams(-1, -2));
+            thumbnail = new BackupImageView(context);
+            thumbnail.setAspectFit(true);
+            thumbnail.getImageReceiver().setCurrentAccount(currentAccount);
+            thumbnail.setOnClickListener(v -> openPost());
+            addView(thumbnail, new LinearLayout.LayoutParams(-1, AndroidUtilities.dp(154)));
+            LinearLayout footer = new LinearLayout(context);
+            addView(footer, new LinearLayout.LayoutParams(-1, -2));
+            link = control(context);
+            link.setText(wording(context, "Copy link", "লিঙ্ক কপি করো"));
+            link.setOnClickListener(v -> {
+                if (!usable()) return;
+                String username = ChatObject.getPublicUsername(getMessagesController().getChat(-item.getDialogId()));
+                if (!android.text.TextUtils.isEmpty(username)) {
+                    AndroidUtilities.addToClipboard("https://t.me/" + username + "/" + item.getId());
+                }
+            });
+            footer.addView(link, new LinearLayout.LayoutParams(0, -2, 1));
+            star = control(context);
+            star.setOnClickListener(v -> {
+                if (!usable()) return;
+                String key = starKey();
+                settings.edit().putBoolean(key, !settings.getBoolean(key, false)).apply();
+                updateStar();
+            });
+            footer.addView(star, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+
+        String starKey() {
+            return "channel_flow_star_" + item.getDialogId() + "_" + item.getId();
+        }
+
+        void updateStar() {
+            boolean saved = settings.getBoolean(starKey(), false);
+            star.setSelected(saved);
+            star.setText(saved ? wording(getContext(), "★ Starred", "★ তারকা দেওয়া") :
+                    wording(getContext(), "☆ Star", "☆ তারকা দাও"));
+        }
+
+        void applyExpanded() {
+            caption.setMaxLines(expanded ? Integer.MAX_VALUE : 4);
+            caption.setEllipsize(expanded ? null : android.text.TextUtils.TruncateAt.END);
+            expand.setText(expanded ? wording(getContext(), "Show less", "কম দেখাও")
+                    : wording(getContext(), "Read more", "আরও পড়ো"));
+        }
+
+        boolean usable() {
+            return item != null && item.canForwardMessage()
+                    && allowedSource(getMessagesController().getChat(-item.getDialogId()));
+        }
+
+        void openPost() {
+            if (!usable()) return;
+            Bundle args = new Bundle();
+            args.putLong("chat_id", -item.getDialogId());
+            args.putInt("message_id", item.getId());
+            if (getMessagesController().checkCanOpenChat(args, MediaFeedFragment.this)) {
+                ChatActivity chat = new ChatActivity(args);
+                chat.setCurrentAccount(currentAccount);
+                presentFragment(chat);
+            }
+        }
+
+        void bind(MessageObject object) {
+            clear();
+            TLRPC.Chat chat = getMessagesController().getChat(-object.getDialogId());
+            if (!allowedSource(chat)) return;
+            item = object;
+            if (!usable()) {
+                clear();
+                return;
+            }
+            setVisibility(View.VISIBLE);
+            String date = android.text.format.DateUtils.formatDateTime(getContext(),
+                    object.messageOwner.date * 1000L, android.text.format.DateUtils.FORMAT_SHOW_DATE
+                            | android.text.format.DateUtils.FORMAT_SHOW_TIME);
+            heading.setText(chat.title + " · " + date
+                    + (object.messageOwner.views > 0 ? " · " + object.messageOwner.views
+                    + wording(getContext(), " views", " বার দেখা") : ""));
+            String body = object.messageOwner.message;
+            caption.setText(body);
+            expand.setVisibility(body != null && !body.isEmpty() ? View.VISIBLE : View.GONE);
+            translate.setVisibility(body != null && !body.isEmpty() ? View.VISIBLE : View.GONE);
+            applyExpanded();
+            TLRPC.Photo photo = object.getPhoto();
+            TLRPC.Document doc = object.getDocument();
+            ImageLocation location = object.isPhoto() && photo != null
+                    ? ImageLocation.getForPhoto(FileLoader.getClosestPhotoSizeWithSize(photo.sizes, 640), photo)
+                    : object.isVideo() && doc != null
+                    ? ImageLocation.getForDocument(FileLoader.getClosestPhotoSizeWithSize(doc.thumbs, 480), doc)
+                    : null;
+            if (location != null) {
+                thumbnail.setVisibility(View.VISIBLE);
+                thumbnail.setImage(location, "480_320", (android.graphics.drawable.Drawable) null, object);
+                thumbnail.setContentDescription(text(R.string.MediaFeedOpen));
+            }
+            link.setVisibility(android.text.TextUtils.isEmpty(ChatObject.getPublicUsername(chat))
+                    ? View.GONE : View.VISIBLE);
+            updateStar();
+        }
+
+        void clear() {
+            item = null;
+            expanded = false;
+            thumbnail.clearImage();
+            thumbnail.setVisibility(View.GONE);
+            caption.setText("");
+            setVisibility(View.INVISIBLE);
+        }
     }
 
     private final class FeedAdapter extends RecyclerView.Adapter<FeedHolder> {
@@ -726,7 +1070,8 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         final BackupImageView image;
         final AspectRatioFrameLayout videoBox;
         final TextureView texture;
-        final TextView info, audio, playback, speed, comments;
+        final TextView info, audio, playback, speed, comments, landscape, mobileStatus, filename;
+        boolean wideVideo;
         final LinearLayout actions, videoControls;
         final SeekBar seek;
         boolean draggingSeek;
@@ -756,6 +1101,16 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             info.setTypeface(Typeface.DEFAULT_BOLD);
             info.setMaxLines(2);
             panel.addView(info, new LinearLayout.LayoutParams(-1, -2));
+            filename = label(context, 13);
+            filename.setMinHeight(0);
+            filename.setMaxLines(2);
+            filename.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            panel.addView(filename, new LinearLayout.LayoutParams(-1, -2));
+            mobileStatus = label(context, 12);
+            mobileStatus.setMinHeight(0);
+            mobileStatus.setText(wording(context, "Playing on mobile data. Data charges may apply.",
+                    "মোবাইল ডেটায় চলছে। ডেটা চার্জ লাগতে পারে।"));
+            panel.addView(mobileStatus, new LinearLayout.LayoutParams(-1, -2));
             LinearLayout controls = new LinearLayout(context);
             controls.setOrientation(LinearLayout.VERTICAL);
             panel.addView(controls, new LinearLayout.LayoutParams(-1, -2));
@@ -764,6 +1119,14 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             playback = control(context);
             audio = control(context);
             speed = control(context);
+            landscape = control(context);
+            landscape.setOnClickListener(v -> {
+                if (usableItem() && item.isVideo()) {
+                    toggleLandscape();
+                    refreshControls();
+                }
+            });
+            controls.addView(landscape, new LinearLayout.LayoutParams(-1, -2));
             videoControls.addView(playback, new LinearLayout.LayoutParams(0, -2, 1));
             videoControls.addView(audio, new LinearLayout.LayoutParams(0, -2, 1));
             videoControls.addView(speed, new LinearLayout.LayoutParams(0, -2, 1));
@@ -915,6 +1278,17 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             ImageLocation location = null;
             TLRPC.Photo photo = object.getPhoto();
             TLRPC.Document doc = object.getDocument();
+            if (object.isVideo() && doc != null) {
+                for (TLRPC.DocumentAttribute attribute : doc.attributes) {
+                    if (attribute instanceof TLRPC.TL_documentAttributeFilename) {
+                        filename.setText(attribute.file_name);
+                    }
+                    if (attribute instanceof TLRPC.TL_documentAttributeVideo) {
+                        wideVideo = attribute.w > attribute.h;
+                    }
+                }
+            }
+            filename.setVisibility(filename.length() > 0 ? View.VISIBLE : View.GONE);
             if (object.isPhoto() && photo != null) {
                 location = ImageLocation.getForPhoto(
                         FileLoader.getClosestPhotoSizeWithSize(photo.sizes, dataSaver ? 400 : 1280), photo);
@@ -939,6 +1313,13 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             audio.setText(text(muted ? R.string.MediaFeedUnmute : R.string.MediaFeedMute));
             speed.setText(playbackSpeed + "×");
             speed.setContentDescription(text(R.string.Speed) + ": " + speed.getText());
+            landscape.setText(previousOrientation == null
+                    ? wording(getContext(), "Watch in landscape", "ল্যান্ডস্কেপে দেখো")
+                    : wording(getContext(), "Exit landscape", "ল্যান্ডস্কেপ বন্ধ করো"));
+            landscape.setVisibility(item != null && item.isVideo() && (wideVideo || previousOrientation != null)
+                    ? View.VISIBLE : View.GONE);
+            mobileStatus.setVisibility(playingPage == this && player != null && !videoPaused && onMobileNetwork(getContext())
+                    ? View.VISIBLE : View.GONE);
             syncProgress();
         }
 
@@ -950,6 +1331,11 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             image.clearImage();
             image.setContentDescription(null);
             draggingSeek = false;
+            wideVideo = false;
+            landscape.setVisibility(View.GONE);
+            mobileStatus.setVisibility(View.GONE);
+            filename.setText("");
+            filename.setVisibility(View.GONE);
             seek.setVisibility(View.GONE);
             syncProgress();
             videoControls.setVisibility(View.GONE);
