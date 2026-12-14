@@ -45,6 +45,7 @@ import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.AlertDialog;
+import org.telegram.ui.Components.MediaActivity;
 import org.telegram.ui.Components.ShareAlert;
 import org.telegram.ui.Components.BackupImageView;
 import org.telegram.ui.Components.VideoPlayer;
