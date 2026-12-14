@@ -17,6 +17,8 @@ import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
@@ -83,7 +85,8 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
     private boolean autoplay, wifiOnly, dataSaver;
     private long selectedSource;
     private boolean videosOnly;
-    private TextView sourceControl, videoControl;
+    private ImageButton sourceControl;
+    private TextView videoControl;
     private float playbackSpeed = 1f;
     private final Runnable progressTick = new Runnable() {
         @Override public void run() {
@@ -179,9 +182,8 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         LinearLayout filters = new LinearLayout(context);
         filters.setBackgroundColor(0xff202024);
         body.addView(filters, new LinearLayout.LayoutParams(-1, -2));
-        sourceControl = control(context);
-        sourceControl.setSingleLine(true);
-        sourceControl.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sourceControl = iconControl(context);
+        sourceControl.setImageResource(R.drawable.ic_filter_list);
         sourceControl.setOnClickListener(v -> showSources());
         videoControl = control(context);
         videoControl.setOnClickListener(v -> {
@@ -189,7 +191,12 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             refreshFilters();
             resetFeed();
         });
-        filters.addView(sourceControl, new LinearLayout.LayoutParams(0, -2, 1));
+        if (mode == GROUP_VIDEOS) {
+            filters.setGravity(Gravity.END);
+            filters.addView(sourceControl, new LinearLayout.LayoutParams(AndroidUtilities.dp(56), -2));
+        } else {
+            filters.addView(sourceControl, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         if (mode == ALL_MEDIA) filters.addView(videoControl, new LinearLayout.LayoutParams(0, -2, 1));
         if (mode == CHANNEL_FLOW) {
             TextView refresh = control(context);
@@ -383,9 +390,64 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         return view;
     }
 
+    private ImageButton iconControl(Context context) {
+        ImageButton button = new ImageButton(context);
+        int target = AndroidUtilities.dp(48);
+        int padding = AndroidUtilities.dp(12);
+        button.setMinimumWidth(target);
+        button.setMinimumHeight(target);
+        button.setPadding(padding, padding, padding, padding);
+        button.setMaxWidth(AndroidUtilities.dp(56));
+        button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setColorFilter(Color.WHITE);
+        android.util.TypedValue value = new android.util.TypedValue();
+        if (context.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, value, true)) {
+            button.setBackgroundResource(value.resourceId);
+        }
+        return button;
+    }
+
+    private void describeIcon(ImageButton button, String description) {
+        button.setContentDescription(description);
+        if (android.os.Build.VERSION.SDK_INT >= 26) button.setTooltipText(description);
+    }
+
+    private android.graphics.drawable.Drawable reactionIcon() {
+        return new android.graphics.drawable.Drawable() {
+            final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            final android.graphics.Path heart = new android.graphics.Path();
+            {
+                paint.setColor(Color.WHITE);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(1.8f);
+                paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                heart.moveTo(12f, 20.5f);
+                heart.cubicTo(7f, 16.5f, 3f, 13.4f, 3f, 8.8f);
+                heart.cubicTo(3f, 4.4f, 8.8f, 3f, 12f, 7.1f);
+                heart.cubicTo(15.2f, 3f, 21f, 4.4f, 21f, 8.8f);
+                heart.cubicTo(21f, 13.4f, 17f, 16.5f, 12f, 20.5f);
+                heart.close();
+            }
+            @Override public void draw(@NonNull android.graphics.Canvas canvas) {
+                int saved = canvas.save();
+                canvas.translate(getBounds().left, getBounds().top);
+                canvas.scale(getBounds().width() / 24f, getBounds().height() / 24f);
+                canvas.drawPath(heart, paint);
+                canvas.restoreToCount(saved);
+            }
+            @Override public int getIntrinsicWidth() { return AndroidUtilities.dp(24); }
+            @Override public int getIntrinsicHeight() { return AndroidUtilities.dp(24); }
+            @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
+            @Override public void setColorFilter(android.graphics.ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        };
+    }
+
     private void refreshFilters() {
         TLRPC.Chat source = selectedSource == 0 ? null : getMessagesController().getChat(-selectedSource);
-        sourceControl.setText((source == null ? text(R.string.MediaFeedSources) : source.title) + " ▾");
+        String sourceLabel = text(R.string.MediaFeedSources);
+        describeIcon(sourceControl, source == null ? sourceLabel : sourceLabel + ": " + source.title);
+        sourceControl.setSelected(source != null);
         String videos = text(R.string.MediaShowVideos);
         videoControl.setSelected(videosOnly);
         videoControl.setText(videos + (videosOnly ? "  ✓" : ""));
@@ -1069,7 +1131,9 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         final BackupImageView image;
         final AspectRatioFrameLayout videoBox;
         final TextureView texture;
-        final TextView info, audio, playback, speed, comments, landscape, mobileStatus, filename;
+        final TextView info, mobileStatus, filename;
+        final ImageButton audio, playback, speed, comments, landscape;
+        private int lastPlaybackIcon, lastAudioIcon;
         boolean wideVideo;
         final LinearLayout actions, videoControls;
         final SeekBar seek;
@@ -1115,10 +1179,12 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             panel.addView(controls, new LinearLayout.LayoutParams(-1, -2));
             videoControls = new LinearLayout(context);
             controls.addView(videoControls, new LinearLayout.LayoutParams(-1, -2));
-            playback = control(context);
-            audio = control(context);
-            speed = control(context);
-            landscape = control(context);
+            playback = iconControl(context);
+            audio = iconControl(context);
+            speed = iconControl(context);
+            speed.setImageResource(R.drawable.msg_speed);
+            landscape = iconControl(context);
+            landscape.setImageResource(R.drawable.msg_photo_rotate);
             landscape.setOnClickListener(v -> {
                 if (usableItem() && item.isVideo()) {
                     toggleLandscape();
@@ -1145,10 +1211,10 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             });
             actions = new LinearLayout(context);
             controls.addView(actions, new LinearLayout.LayoutParams(-1, -2));
-            addAction(context, R.string.Reactions, R.string.MediaFeedReactInChat, () -> openOriginal(item, false));
-            comments = addAction(context, R.string.Reply, R.string.MediaFeedRepliesInChat, () -> openOriginal(item, true));
-            addAction(context, R.string.ShareFile, R.string.MediaFeedShare, this::shareItem);
-            addAction(context, R.string.Save, R.string.MediaFeedOpenToSave, this::openToSave);
+            addAction(context, 0, R.string.MediaFeedReactInChat, () -> openOriginal(item, false));
+            comments = addAction(context, R.drawable.menu_reply, R.string.MediaFeedRepliesInChat, () -> openOriginal(item, true));
+            addAction(context, R.drawable.msg_share, R.string.MediaFeedShare, this::shareItem);
+            addAction(context, R.drawable.menu_download_round, R.string.MediaFeedOpenToSave, this::openToSave);
             info.setOnClickListener(v -> { if (usableItem()) openOriginal(item, false); });
             playback.setOnClickListener(v -> {
                 if (item == null || !item.isVideo()
@@ -1171,10 +1237,11 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             speed.setOnClickListener(v -> chooseSpeed());
         }
 
-        private TextView addAction(Context context, int label, int description, Runnable action) {
-            TextView button = control(context);
-            button.setText(text(label));
-            button.setContentDescription(text(description));
+        private ImageButton addAction(Context context, int icon, int description, Runnable action) {
+            ImageButton button = iconControl(context);
+            if (icon == 0) button.setImageDrawable(reactionIcon());
+            else button.setImageResource(icon);
+            describeIcon(button, text(description));
             actions.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
             button.setOnClickListener(v -> {
                 if (usableItem() && getParentActivity() != null) action.run();
@@ -1298,8 +1365,7 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
             if (location != null) image.setImage(location, dataSaver ? "320_540" : "720_1200",
                     (android.graphics.drawable.Drawable) null, object);
             boolean hasComments = object.messageOwner.replies != null && object.messageOwner.replies.comments;
-            comments.setText(text(hasComments ? R.string.MediaFeedComments : R.string.Reply));
-            comments.setContentDescription(text(hasComments ? R.string.MediaFeedComments : R.string.MediaFeedRepliesInChat));
+            describeIcon(comments, text(hasComments ? R.string.MediaFeedComments : R.string.MediaFeedRepliesInChat));
             info.setContentDescription(chat.title + ", " + text(R.string.MediaFeedOpen));
             videoControls.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
             seek.setVisibility(object.isVideo() ? View.VISIBLE : View.GONE);
@@ -1308,11 +1374,21 @@ public final class MediaFeedFragment extends BaseFragment implements Notificatio
         }
 
         void refreshControls() {
-            playback.setText(text(playingPage == this && player != null && !videoPaused ? R.string.MediaFeedPause : R.string.MediaFeedPlay));
-            audio.setText(text(muted ? R.string.MediaFeedUnmute : R.string.MediaFeedMute));
-            speed.setText(playbackSpeed + "×");
-            speed.setContentDescription(text(R.string.Speed) + ": " + speed.getText());
-            landscape.setText(previousOrientation == null
+            boolean playing = playingPage == this && player != null && !videoPaused;
+            int playIcon = playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play;
+            int audioIcon = muted ? R.drawable.news_muted : R.drawable.news_unmuted;
+            if (lastPlaybackIcon != playIcon) {
+                lastPlaybackIcon = playIcon;
+                playback.setImageResource(playIcon);
+                describeIcon(playback, text(playing ? R.string.MediaFeedPause : R.string.MediaFeedPlay));
+            }
+            if (lastAudioIcon != audioIcon) {
+                lastAudioIcon = audioIcon;
+                audio.setImageResource(audioIcon);
+                describeIcon(audio, text(muted ? R.string.MediaFeedUnmute : R.string.MediaFeedMute));
+            }
+            describeIcon(speed, text(R.string.Speed) + ": " + playbackSpeed + "×");
+            describeIcon(landscape, previousOrientation == null
                     ? wording(getContext(), "Watch in landscape", "ল্যান্ডস্কেপে দেখো")
                     : wording(getContext(), "Exit landscape", "ল্যান্ডস্কেপ বন্ধ করো"));
             landscape.setVisibility(item != null && item.isVideo() && (wideVideo || previousOrientation != null)
